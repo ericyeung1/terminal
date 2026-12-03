@@ -55,7 +55,7 @@ body {
   color: var(--text);
   font: 13px/1.4 var(--font);
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 310px;
+  grid-template-columns: 48px minmax(0, 1fr) var(--wl-w, 420px);
   grid-template-rows: 48px minmax(0, 1fr) 28px;
   grid-template-areas:
     "top top top"
@@ -1402,3 +1402,11 @@ select.field, .pe-field select, .pop-field select, .st-props select {
 .fg-row b { font-variant-numeric: tabular-nums; }
 
 .src-moomoo, [data-source="MOOMOO"] .src-dot { color: #ff6a00; }
+
+/* Watchlist left-edge resize handle */
+.watchlist { position: relative; min-width: 0; overflow: hidden; }
+.wl-splitter {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 6px;
+  cursor: col-resize; z-index: 20; background: transparent;
+}
+.wl-splitter:hover, .wl-splitter.dragging { background: rgba(91, 140, 255, 0.45); }

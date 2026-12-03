@@ -557,6 +557,20 @@ function usNames() {
 
 export const yahooLive = new YahooLive();
 
+
+function _isUsRthNow() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(new Date());
+    const get = (t) => parts.find((p) => p.type === t)?.value;
+    const wd = get('weekday');
+    if (wd === 'Sat' || wd === 'Sun') return false;
+    const mins = Number(get('hour')) * 60 + Number(get('minute'));
+    return mins >= 570 && mins < 960; // 09:30 to 16:00 ET
+  } catch { return true; }
+}
+
 const PRE_MARKET = 0, REGULAR_SESSION = 1, AFTER_HOURS = 2; // Yahoo marketHours; others = overnight
 
 /** Extended hours: on intraday charts, pre-market, after-hours and overnight trades build candles too. */
@@ -1041,12 +1055,68 @@ export class QuoteStream {
             const last = lastByTicker.get(t) ?? d.meta?.price ?? bars.at(-1)?.close;
             const prev = bars.length >= 2 ? bars.at(-2).close : bars.at(-1)?.open;
             if (prev) prevByTicker.set(t, +prev);
-            if (last != null) this.emit('MOOMOO:' + t, +last, prev ? +prev : null);
+            if (last != null) { lastByTicker.set(t, +last); this.emit('MOOMOO:' + t, +last, prev ? +prev : null); }
           })
           .catch(() => {});
       }, idx * 150);
       this.timers.push(timer);
     });
+
+    // 1b. Enrich Moomoo rows with live Ext/Ext% (outside RTH) + Volume
+    const cleanSyms = tickers.map((t) => t.replace(/^US\./i, '').toUpperCase());
+    const volByTicker = new Map();
+    const extByTicker = new Map();
+    const pollMoomooExt = () => fetch(apiUrl(`api/yahoo/quotes?symbols=${encodeURIComponent(cleanSyms.join(','))}`))
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => {
+        if (gen !== this.gen || !Array.isArray(rows)) return;
+        for (const q of rows) {
+          const t = byShort.get(String(q.symbol || '').toUpperCase());
+          if (!t) continue;
+          if (Number.isFinite(q.volume)) volByTicker.set(t, q.volume);
+          if (Number.isFinite(q.extPrice)) extByTicker.set(t, { p: q.extPrice, c: q.extChange ?? null });
+          const rth = lastByTicker.get(t) ?? q.price;
+          const prev = prevByTicker.get(t) ?? q.prevClose ?? null;
+          if (Number.isFinite(rth)) {
+            if (!lastByTicker.has(t)) lastByTicker.set(t, rth);
+            if (prev && !prevByTicker.has(t)) prevByTicker.set(t, prev);
+            this.onQuote('MOOMOO:' + t, {
+              price: rth,
+              change: prev ? ((rth - prev) / prev) * 100 : q.change ?? null,
+              extPrice: q.extPrice ?? null,
+              extChange: q.extChange ?? null,
+              volume: q.volume ?? null,
+              precision: q.precision ?? 2,
+            });
+          }
+        }
+      })
+      .catch(() => {});
+    pollMoomooExt();
+    const extPollTimer = setInterval(() => { if (gen === this.gen) pollMoomooExt(); }, 10000);
+    this.unsubs.push(() => clearInterval(extPollTimer));
+
+    for (const sym of cleanSyms) {
+      this.unsubs.push(yahooLive.subscribe(sym, (tick) => {
+        if (gen !== this.gen) return;
+        if (tick.m == null || tick.m === REGULAR_SESSION) return;
+        const t = byShort.get(sym);
+        if (!t) return;
+        const rth = lastByTicker.get(t);
+        if (!Number.isFinite(rth) || rth <= 0) return;
+        const prev = prevByTicker.get(t) || null;
+        const extChg = ((tick.p - rth) / rth) * 100;
+        extByTicker.set(t, { p: tick.p, c: extChg });
+        this.onQuote('MOOMOO:' + t, {
+          price: rth,
+          change: prev ? ((rth - prev) / prev) * 100 : null,
+          extPrice: tick.p,
+          extChange: extChg,
+          volume: volByTicker.get(t) ?? null,
+          precision: 2,
+        });
+      }));
+    }
 
     // 2. Live SSE stream from Moomoo OAuth
     const es = new EventSource('/api/moomoo-oauth/stream?symbols=' + encodeURIComponent(tickers.join(',')));
@@ -1058,8 +1128,22 @@ export class QuoteStream {
         const raw = String(tick.s || '').toUpperCase();
         const t = tickers.find((x) => x.toUpperCase() === raw) || byShort.get(raw.replace(/^US\./, ''));
         if (t) {
-          lastByTicker.set(t, +tick.p);
-          this.emit('MOOMOO:' + t, +tick.p, prevByTicker.get(t) || null);
+          const p = +tick.p;
+          if (_isUsRthNow()) {
+            lastByTicker.set(t, p);
+            this.emit('MOOMOO:' + t, p, prevByTicker.get(t) || null);
+          } else {
+            const rthClose = lastByTicker.get(t);
+            const prev = prevByTicker.get(t) || null;
+            if (Number.isFinite(rthClose) && rthClose > 0) {
+              const rthChg = prev ? ((rthClose - prev) / prev) * 100 : null;
+              if (Math.abs(p - rthClose) > 1e-6) {
+                const extChg = ((p - rthClose) / rthClose) * 100;
+                extByTicker.set(t, { p, c: extChg });
+                this.onQuote('MOOMOO:' + t, { price: rthClose, change: rthChg, extPrice: p, extChange: extChg, volume: volByTicker.get(t) ?? null, precision: 2 });
+              }
+            }
+          }
         }
       } catch {}
     };
@@ -1117,21 +1201,71 @@ export class QuoteStream {
       this.unsubs.push(yahooLive.subscribe(ticker, (t) => {
         if (gen !== this.gen) return;
         const base = this.yahooBase.get(ticker) || {};
+        const isUsEquity = !/[=^]|-USD$/i.test(ticker);
+        if (isUsEquity && !_isUsRthNow() && t.m === REGULAR_SESSION) {
+          base.rthPrice = t.p;
+          this.yahooBase.set(ticker, base);
+          return;
+        }
+        const isExt = t.m != null && t.m !== REGULAR_SESSION;
+        if (isExt) {
+          base.extPrice = t.p;
+          base.extChange = Number.isFinite(base.rthPrice) && base.rthPrice > 0
+            ? ((t.p - base.rthPrice) / base.rthPrice) * 100 : null;
+          this.yahooBase.set(ticker, base);
+          if (Number.isFinite(base.rthPrice)) {
+            this.onQuote(`YAHOO:${ticker}`, {
+              price: base.rthPrice,
+              change: base.rthChange ?? null,
+              extPrice: base.extPrice,
+              extChange: base.extChange,
+              volume: base.volume ?? null,
+              precision: base.precision,
+            });
+          }
+          return;
+        }
         base.lastTickAt = Date.now();
-        this.yahooBase.set(ticker, base);
+        base.rthPrice = t.p;
         const change = base.prevClose ? ((t.p - base.prevClose) / base.prevClose) * 100
-          : Number.isFinite(t.cp) ? t.cp : null; // the stream's own % change (static site)
-        this.onQuote(`YAHOO:${ticker}`, { price: t.p, change, precision: base.precision });
+          : Number.isFinite(t.cp) ? t.cp : null;
+        base.rthChange = change;
+        this.yahooBase.set(ticker, base);
+        this.onQuote(`YAHOO:${ticker}`, {
+          price: t.p,
+          change,
+          extPrice: base.extPrice ?? null,
+          extChange: base.extChange ?? null,
+          volume: base.volume ?? null,
+          precision: base.precision,
+        });
       }));
     }
     const apply = (rows) => {
       for (const r of rows) {
         const base = this.yahooBase.get(r.symbol) || {};
-        Object.assign(base, { prevClose: r.prevClose, precision: r.precision ?? base.precision });
+        Object.assign(base, {
+          prevClose: r.prevClose,
+          rthPrice: r.price,
+          rthChange: r.change,
+          volume: r.volume ?? base.volume ?? null,
+          precision: r.precision ?? base.precision,
+        });
+        if (r.extPrice != null && base.extPrice == null) {
+          base.extPrice = r.extPrice;
+          base.extChange = r.extChange ?? null;
+        }
         this.yahooBase.set(r.symbol, base);
-        // Don't overwrite a fresher streamed price with the polled one.
         if (!base.lastTickAt || Date.now() - base.lastTickAt > 60000) {
-          this.onQuote(`YAHOO:${r.symbol}`, { price: r.price, change: r.change, precision: r.precision, name: r.name });
+          this.onQuote(`YAHOO:${r.symbol}`, {
+            price: base.rthPrice,
+            change: base.rthChange,
+            extPrice: base.extPrice ?? r.extPrice ?? null,
+            extChange: base.extChange ?? r.extChange ?? null,
+            volume: base.volume ?? null,
+            precision: base.precision,
+            name: r.name,
+          });
         }
       }
     };

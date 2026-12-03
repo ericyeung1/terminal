@@ -1730,6 +1730,22 @@ export class ChartView {
       this.updateTitle();
       this.applyAlertLines();
       this.setExtended(null); // a new symbol starts without an extended-hours price
+      if (!this.replay && !/^(BINANCE|COINBASE|BYBIT|OKX|KRAKEN):/i.test(String(this.state.symbol || ''))) {
+        const cleanSym = String(this.state.symbol || '').split(':').pop().replace(/^US\./i, '');
+        if (cleanSym && !/[=^]|-USD$/i.test(cleanSym)) {
+          fetch(`/api/yahoo/quotes?symbols=${encodeURIComponent(cleanSym)}`)
+            .then((r) => (r.ok ? r.json() : []))
+            .then((rows) => {
+              const q = Array.isArray(rows) ? rows[0] : null;
+              if (q && Number.isFinite(q.extPrice) && this.feed === f && !this.replay) {
+                const hr = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hour12: false }).format(new Date()));
+                const session = hr < 12 ? 0 : 2;
+                this.setExtended({ price: q.extPrice, session, time: Math.floor(Date.now() / 1000) });
+              }
+            })
+            .catch(() => {});
+        }
+      }
       for (const e of this.compareEntries.values()) this.loadCompare(e);
       this.hooks.onLoad?.(this);
       this.hooks.onChange?.(this);
@@ -1737,7 +1753,18 @@ export class ChartView {
         bars: (b) => { if (this.feed === f) this.applyBars(b); },
         tick: (t) => { if (this.feed === f) this.applyTick(t); },
         status: (s) => { if (this.feed === f) this.setStatus(s); },
-        extended: (x) => { if (this.feed === f) this.setExtended(x); },
+        extended: (x) => {
+          if (this.feed !== f) return;
+          if (!x) {
+            const now = new Date();
+            const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(now);
+            const wd = parts.find((p) => p.type === 'weekday')?.value;
+            const mins = Number(parts.find((p) => p.type === 'hour')?.value) * 60 + Number(parts.find((p) => p.type === 'minute')?.value);
+            const inRth = wd !== 'Sat' && wd !== 'Sun' && mins >= 570 && mins < 960;
+            if (!inRth) return; // ignore out-of-RTH REGULAR_SESSION heartbeat clears
+          }
+          this.setExtended(x);
+        },
       });
     } catch (e) {
       if (gen !== this.loadGen) return;
@@ -2951,8 +2978,7 @@ export class ChartView {
       { sep: true },
       { label: 'Toggle Extended Hours', action: () => {
         try {
-          if (typeof this.setExtended === 'function') this.setExtended(!this.state?.extended);
-          else document.querySelector('[data-action="extended"], #btn-ext')?.click();
+          document.querySelector('[data-action="extended"], #btn-ext, #ext-toggle')?.click();
         } catch {}
       }},
       { label: 'Remove All Drawings', danger: true, action: () => {

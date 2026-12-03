@@ -1,3 +1,143 @@
+
+const _WL_COL_KEY = 'wickline.wlCols';
+const _WL_WIDTH_KEY = 'wickline.wlWidth';
+function _getWlCols() {
+  try {
+    const s = JSON.parse(localStorage.getItem(_WL_COL_KEY) || 'null');
+    if (s && typeof s === 'object') return { last: true, chg: true, ext: true, extChg: true, vol: true, ...s };
+  } catch {}
+  return { last: true, chg: true, ext: true, extChg: true, vol: true };
+}
+function _applyWlCols(cols) {
+  let st = document.getElementById('wl-dyn-cols');
+  if (!st) { st = document.createElement('style'); st.id = 'wl-dyn-cols'; document.head.appendChild(st); }
+  const tracks = ['minmax(78px, 1fr)'];
+  if (cols.last) tracks.push('58px');
+  if (cols.chg) tracks.push('54px');
+  if (cols.ext) tracks.push('56px');
+  if (cols.extChg) tracks.push('52px');
+  if (cols.vol) tracks.push('50px');
+  const minW = 90 + (cols.last?62:0) + (cols.chg?58:0) + (cols.ext?60:0) + (cols.extChg?56:0) + (cols.vol?54:0);
+  st.textContent = `
+    .wl-hdr, .wl-row { grid-template-columns: ${tracks.join(' ')} !important; min-width: ${minW}px !important; }
+    ${cols.last ? '' : '.wl-h-last, .wl-row .wl-price { display:none !important; }'}
+    ${cols.chg ? '' : '.wl-h-chg, .wl-row .wl-chg { display:none !important; }'}
+    ${cols.ext ? '' : '.wl-h-ext, .wl-row .wl-ext { display:none !important; }'}
+    ${cols.extChg ? '' : '.wl-h-extchg, .wl-row .wl-ext-chg { display:none !important; }'}
+    ${cols.vol ? '' : '.wl-h-vol, .wl-row .wl-vol { display:none !important; }'}
+  `;
+}
+function _initWlSidebarResize(listEl) {
+  if (window.__wlResizeBound) return;
+  const side = document.getElementById('watchlist') || listEl.closest('aside');
+  if (!side) return;
+  window.__wlResizeBound = true;
+  const saved = Number(localStorage.getItem(_WL_WIDTH_KEY) || 0);
+  if (saved >= 220 && saved <= 580) { side.style.width = saved + 'px'; side.style.minWidth = saved + 'px'; side.style.maxWidth = saved + 'px'; document.documentElement.style.setProperty('--side-w', saved + 'px'); }
+  side.style.position = side.style.position || 'relative';
+  const handle = document.createElement('div');
+  handle.title = 'Drag to resize Watchlist';
+  handle.style.display = 'none'; // superseded by .wl-splitter (--wl-w grid resize)
+  handle.addEventListener('mouseenter', () => { handle.style.background = 'rgba(59,130,246,0.45)'; });
+  handle.addEventListener('mouseleave', () => { handle.style.background = 'transparent'; });
+  handle.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = side.getBoundingClientRect().width;
+    const onMove = (ev) => {
+      const next = Math.max(220, Math.min(580, Math.round(startW + (startX - ev.clientX))));
+      side.style.width = next + 'px';
+      side.style.minWidth = next + 'px';
+      side.style.maxWidth = next + 'px';
+      document.documentElement.style.setProperty('--side-w', next + 'px');
+      localStorage.setItem(_WL_WIDTH_KEY, String(next));
+      window.dispatchEvent(new Event('resize'));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+  side.appendChild(handle);
+}
+function _openWlColPicker(btn) {
+  document.querySelectorAll('.wl-col-pop').forEach((n) => n.remove());
+  const cols = _getWlCols();
+  const pop = document.createElement('div');
+  pop.className = 'wl-col-pop';
+  pop.style.cssText = 'position:fixed;z-index:99999;background:#161b22;color:#e6edf3;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:8px 10px;box-shadow:0 10px 28px rgba(0,0,0,0.55);font-size:12px;min-width:150px;';
+  const defs = [['last','Last (RTH)'], ['chg','Chg %'], ['ext','Ext Price'], ['extChg','Ext %'], ['vol','Volume']];
+  pop.innerHTML = '<div style="font-weight:600;margin-bottom:6px;color:#94a3b8;font-size:11px;">Watchlist Columns</div>' +
+    defs.map(([k, lbl]) => `<label style="display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer;"><input type="checkbox" data-col="${k}" ${cols[k] ? 'checked' : ''}><span>${lbl}</span></label>`).join('');
+  document.body.appendChild(pop);
+  const r = btn.getBoundingClientRect();
+  pop.style.top = (r.bottom + 4) + 'px';
+  pop.style.left = Math.max(8, Math.min(r.left - 110, window.innerWidth - 170)) + 'px';
+  pop.addEventListener('change', (ev) => {
+    const k = ev.target?.dataset?.col;
+    if (!k) return;
+    cols[k] = !!ev.target.checked;
+    localStorage.setItem(_WL_COL_KEY, JSON.stringify(cols));
+    _applyWlCols(cols);
+  });
+  const close = (ev) => { if (!pop.contains(ev.target) && ev.target !== btn) { pop.remove(); window.removeEventListener('mousedown', close, true); } };
+  setTimeout(() => window.addEventListener('mousedown', close, true), 0);
+}
+if (typeof document !== 'undefined') _applyWlCols(_getWlCols());
+
+
+if (typeof document !== 'undefined' && !document.getElementById('wl-tv-cols-style')) {
+  const st = document.createElement('style');
+  st.id = 'wl-tv-cols-style';
+  st.textContent = `
+    .wl-cols { display:none !important; }
+    #wl-list, .wl-list { overflow-x:auto; }
+    .wl-hdr, .wl-row {
+      display:grid !important;
+      grid-template-columns: minmax(78px, 1fr) 60px 54px 58px 54px 52px !important;
+      align-items:center;
+      gap:4px;
+      min-width:376px;
+      padding:4px 8px !important;
+      position:relative;
+    }
+    .wl-hdr {
+      font-size:10.5px;
+      color:rgba(230,237,243,0.55);
+      border-bottom:1px solid rgba(255,255,255,0.08);
+      position:sticky;
+      top:0;
+      background:var(--panel, #0d1117);
+      z-index:3;
+      user-select:none;
+    }
+    .wl-hdr span:not(:first-child),
+    .wl-row .wl-price, .wl-row .wl-chg, .wl-row .wl-ext, .wl-row .wl-ext-chg, .wl-row .wl-vol {
+      text-align:right;
+      font-variant-numeric:tabular-nums;
+      font-size:11.5px;
+      white-space:nowrap;
+    }
+    .wl-row .wl-sym { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .wl-row .wl-grip { display:none !important; }
+    .wl-row .wl-del, .wl-row .wl-star { position:absolute; right:4px; top:50%; transform:translateY(-50%); background:#161b22; z-index:2; }
+    .wl-row .wl-ext { color:#cbd5e1; }
+    .wl-row .wl-ext-chg.up { color:#26a69a; }
+    .wl-row .wl-ext-chg.down { color:#ef5350; }
+    .wl-row .wl-vol { color:rgba(230,237,243,0.65); }
+  `;
+  document.head.appendChild(st);
+}
+function _fmtWlVol(v) {
+  if (!Number.isFinite(v) || v <= 0) return '—';
+  if (v >= 1e9) return (v / 1e9).toFixed(2) + 'B';
+  if (v >= 1e6) return (v / 1e6).toFixed(2) + 'M';
+  if (v >= 1e3) return (v / 1e3).toFixed(1) + 'K';
+  return String(Math.round(v));
+}
+
 // A live-updating list of symbols with last price and change (used by the watchlist and Markets).
 // The watchlist's version also has sections (named groups that collapse) and drag-to-reorder.
 
@@ -40,7 +180,10 @@ export class QuoteList {
         if (syms.length) this.stream.setSymbols(syms);
       }
     });
+    _initWlSidebarResize(el);
     el.addEventListener('click', (e) => {
+      const cfg = e.target.closest('.wl-col-cfg');
+      if (cfg) { e.stopPropagation(); _openWlColPicker(cfg); return; }
       if (this.dragged) return; // the click that ends a drag
       const sec = e.target.closest('.wl-sec');
       if (sec) {
@@ -106,7 +249,7 @@ export class QuoteList {
       for (const full of syms) {
         const q = data[full];
         if (q && Number.isFinite(q.price)) {
-          this.onQuote(full, { price: q.price, change: q.change });
+          this.onQuote(full, { price: q.price, change: q.change, extPrice: q.extPrice ?? null, extChange: q.extChange ?? null, volume: q.volume ?? null });
         }
       }
     } catch {}
@@ -122,7 +265,8 @@ export class QuoteList {
     const { onRemove, onStar } = this.opts;
     const scroll = this.el.scrollTop;
     let hidden = false; // inside a collapsed section
-    this.el.innerHTML = this.items.map((it, i) => {
+    const hdr = this.items.length ? '<div class="wl-hdr"><span class="wl-h-sym" style="display:flex;align-items:center;gap:4px;">Symbol <button type="button" class="wl-col-cfg" title="Customize columns" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:0 2px;line-height:1;">⚙</button></span><span class="wl-h-num wl-h-last">Last</span><span class="wl-h-num wl-h-chg">Chg%</span><span class="wl-h-num wl-h-ext">Ext</span><span class="wl-h-num wl-h-extchg">Ext%</span><span class="wl-h-num wl-h-vol">Vol</span></div>' : '';
+    this.el.innerHTML = hdr + this.items.map((it, i) => {
       if (it.section != null) {
         hidden = !!it.collapsed;
         return `<div class="wl-sec${it.collapsed ? ' closed' : ''}" data-i="${i}" data-sec="${esc(it.section)}">
@@ -137,6 +281,9 @@ export class QuoteList {
         <span class="wl-sym"><b>${esc(displayTicker(it.full))}</b><small>${esc(it.name || sourceName(it.full))}</small></span>
         <span class="wl-price">—</span>
         <span class="wl-chg">—</span>
+        <span class="wl-ext">—</span>
+        <span class="wl-ext-chg">—</span>
+        <span class="wl-vol">—</span>
         ${onRemove ? `<button class="wl-del" title="${t('common.remove')}" aria-label="${t('common.remove')}">×</button>` : ''}
         ${onStar ? `<button class="wl-star" title="${t('mk.watchToggleTitle')}" aria-label="${t('mk.watchToggleAria')}">${ICON_STAR}</button>` : ''}
       </div>`;
@@ -256,10 +403,12 @@ export class QuoteList {
     const prev = this.quotes.get(full);
     const next = { ...prev, ...q, precision: q.precision ?? prev?.precision };
     this.quotes.set(full, next);
-    this.paint(full, next, prev && prev.price !== q.price ? (q.price > prev.price ? 'up' : 'down') : false);
+    const pFlash = prev && prev.price !== q.price ? (q.price > prev.price ? 'up' : 'down') : false;
+    const eFlash = prev && Number.isFinite(q.extPrice) && prev.extPrice !== q.extPrice ? (q.extPrice > prev.extPrice ? 'up' : 'down') : false;
+    this.paint(full, next, pFlash, eFlash);
   }
 
-  paint(full, q, flash) {
+  paint(full, q, flash, extFlash = false) {
     const row = this.el.querySelector(`.wl-row[data-sym="${CSS.escape(full)}"]`);
     if (!row) return;
     const price = row.querySelector('.wl-price');
@@ -272,12 +421,70 @@ export class QuoteList {
       chg.textContent = `${q.change >= 0 ? '+' : ''}${fixed(q.change, 2)}%`;
       chg.className = `wl-chg ${q.change >= 0 ? 'up' : 'down'}`;
     }
+    const extEl = row.querySelector('.wl-ext');
+    const extChgEl = row.querySelector('.wl-ext-chg');
+    const volEl = row.querySelector('.wl-vol');
+    if (extEl) extEl.textContent = Number.isFinite(q.extPrice) ? formatNumber(q.extPrice, q.precision ?? smartDecimals(q.extPrice)) : '—';
+    if (extChgEl) {
+      if (Number.isFinite(q.extChange)) {
+        extChgEl.textContent = `${q.extChange >= 0 ? '+' : ''}${fixed(q.extChange, 2)}%`;
+        extChgEl.className = `wl-ext-chg ${q.extChange >= 0 ? 'up' : 'down'}`;
+      } else {
+        extChgEl.textContent = '—';
+        extChgEl.className = 'wl-ext-chg';
+      }
+    }
+    if (volEl) volEl.textContent = _fmtWlVol(q.volume);
     if (flash) {
       price.classList.remove('flash-up', 'flash-down');
-      void price.offsetWidth; // restart the animation
+      void price.offsetWidth;
       price.classList.add(flash === 'up' ? 'flash-up' : 'flash-down');
+    }
+    if (extFlash && extEl) {
+      extEl.classList.remove('flash-up', 'flash-down');
+      void extEl.offsetWidth;
+      extEl.classList.add(extFlash === 'up' ? 'flash-up' : 'flash-down');
     }
   }
 
   lastPrice(full) { return this.quotes.get(full)?.price; }
 }
+
+// Left-edge Watchlist resize handle (expands left into chart, persists width)
+(() => {
+  const wl = document.querySelector('.watchlist');
+  if (!wl || wl.querySelector('.wl-splitter')) return;
+  wl.style.width = '';
+  wl.style.minWidth = '';
+  wl.style.maxWidth = '';
+  const saved = Number(localStorage.getItem('wl.width'));
+  if (Number.isFinite(saved) && saved >= 240 && saved <= 760) {
+    document.documentElement.style.setProperty('--wl-w', saved + 'px');
+  }
+  const handle = document.createElement('div');
+  handle.className = 'wl-splitter';
+  handle.title = 'Drag left or right to resize Watchlist';
+  wl.prepend(handle);
+  handle.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    handle.classList.add('dragging');
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = wl.getBoundingClientRect().width;
+    const onMove = (ev) => {
+      const next = Math.max(240, Math.min(760, Math.round(startW + (startX - ev.clientX))));
+      document.documentElement.style.setProperty('--wl-w', next + 'px');
+      localStorage.setItem('wl.width', String(next));
+      window.dispatchEvent(new Event('resize'));
+    };
+    const onUp = () => {
+      handle.classList.remove('dragging');
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  });
+})();
