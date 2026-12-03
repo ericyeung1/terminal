@@ -1,0 +1,10 @@
+node_modules
+.git
+.github
+dist
+release
+build-output
+*.exe
+*.dmg
+*.AppImage
+*.zip

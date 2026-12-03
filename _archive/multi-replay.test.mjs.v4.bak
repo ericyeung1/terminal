@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { tfById } from '../public/js/timeframes.js';
+import {
+  barEndUtc, barUtcBounds, sliceForClock, findCrosshairIndex, clampReplayPosition, MultiReplayController,
+} from '../public/js/multi-replay.js';
+
+const DAY = 86400;
+const m5 = tfById('5m');
+const h1 = tfById('1h');
+const h4 = tfById('4h');
+const d1 = tfById('1D');
+const w1 = tfById('1W');
+const mo1 = tfById('1M');
+const tz = -18000; // EST (meta.tzOffset in winter while replaying Oct EDT!)
+
+const oct12 = Date.UTC(2026, 9, 12, 0, 0, 0) / 1000; // Mon Oct 12
+const oct15 = Date.UTC(2026, 9, 15, 0, 0, 0) / 1000; // Thu Oct 15
+const oct16 = Date.UTC(2026, 9, 16, 0, 0, 0) / 1000; // Fri Oct 16
+const oct19 = Date.UTC(2026, 9, 19, 0, 0, 0) / 1000; // Mon Oct 19
+
+// --- 1. Crosshair alignment between 1D/1W and 4H (fixes Oct 19 -> Oct 16 bug!) ---
+const nvda4h = [
+  { time: oct15 + 19 * 3600, utcTime: oct15 + 23 * 3600, open: 217, high: 218, low: 216, close: 217, volume: 0 },
+  { time: oct16 + 3 * 3600,  utcTime: oct16 + 7 * 3600,  open: 217, high: 218, low: 216, close: 216.5, volume: 0 },
+  { time: oct16 + 7 * 3600,  utcTime: oct16 + 11 * 3600, open: 216.5, high: 219, low: 215, close: 217.5, volume: 50000 },
+  { time: oct16 + 19 * 3600, utcTime: oct16 + 23 * 3600, open: 214, high: 215, low: 213, close: 213.75, volume: 0 },
+  { time: oct19 + 3 * 3600,  utcTime: oct19 + 7 * 3600,  open: 214, high: 216, low: 213, close: 215, volume: 0 },
+];
+const aapl1d = [
+  { time: oct15, open: 340, high: 343, low: 339, close: 342, volume: 20e6 },
+  { time: oct16, open: 341.64, high: 346.50, low: 340.75, close: 343.46, volume: 35e6 },
+  { time: oct19, open: 343.50, high: 347.00, low: 342.50, close: 346.00, volume: 30e6 },
+];
+const soxl1w = [
+  { time: oct12, open: 139, high: 142, low: 93, close: 93.67, volume: 400e6 },
+  { time: oct19, open: 100, high: 105, low: 98, close: 103, volume: 120e6 },
+];
+
+// Hovering Oct 19 on 1D MUST land on Oct 19 03:00 on 4H (index 4), NOT Oct 16 19:00 (index 3)!
+const bOct19 = barUtcBounds(aapl1d, 2, d1, tz);
+const idx4h_oct19 = findCrosshairIndex(nvda4h, h4, tz, { ...bOct19, srcTfSec: d1.sec, srcTzOffset: tz });
+assert.equal(idx4h_oct19, 4);
+assert.equal(nvda4h[idx4h_oct19].time, oct19 + 3 * 3600);
+
+// Hovering Oct 16 on 1D MUST land on Oct 16 19:00 on 4H (index 3), NOT Oct 15 19:00 (index 0)!
+const bOct16 = barUtcBounds(aapl1d, 1, d1, tz);
+const idx4h_oct16 = findCrosshairIndex(nvda4h, h4, tz, { ...bOct16, srcTfSec: d1.sec, srcTzOffset: tz });
+assert.equal(idx4h_oct16, 3);
+assert.equal(nvda4h[idx4h_oct16].time, oct16 + 19 * 3600);
+
+// Hovering Oct 16 07:00 on 4H lands on Oct 16 on 1D and Oct 12 on 1W
+const b4h_oct16 = barUtcBounds(nvda4h, 2, h4, tz);
+assert.equal(findCrosshairIndex(aapl1d, d1, tz, { ...b4h_oct16, srcTfSec: h4.sec, srcTzOffset: tz }), 1);
+assert.equal(findCrosshairIndex(soxl1w, w1, tz, { ...b4h_oct16, srcTfSec: h4.sec, srcTzOffset: tz }), 0);
+
+// Hovering Oct 19 03:00 on 4H lands on Oct 19 on 1D and Oct 19 on 1W
+const b4h_oct19 = barUtcBounds(nvda4h, 4, h4, tz);
+assert.equal(findCrosshairIndex(aapl1d, d1, tz, { ...b4h_oct19, srcTfSec: h4.sec, srcTzOffset: tz }), 2);
+assert.equal(findCrosshairIndex(soxl1w, w1, tz, { ...b4h_oct19, srcTfSec: h4.sec, srcTzOffset: tz }), 1);
+
+// --- 2. Forming 1D bar NEVER overshoots official High (no "cut off" wick when bar closes!) ---
+// Suppose intraday 1h donor has a stray tick high of 350.49 while official regular-session 1D high is 346.50
+const aapl1h_reg = [
+  { time: oct16 + 9.5 * 3600,  utcTime: oct16 + 13.5 * 3600, open: 341.64, high: 344.20, low: 341.00, close: 343.80, volume: 10e6 },
+  { time: oct16 + 10.5 * 3600, utcTime: oct16 + 14.5 * 3600, open: 343.80, high: 350.49, low: 340.75, close: 345.54, volume: 13.44e6 },
+];
+// After 1st regular hour (10:30 EDT = 14:30 UTC): high is 344.20 (< 346.50, zero lookahead!)
+const clock1030 = barEndUtc(aapl1h_reg, 0, h1, tz);
+const s1 = sliceForClock(aapl1d, d1, tz, clock1030, [{ tf: h1, bars: [aapl1h_reg[0]], tzOffset: tz }]);
+assert.equal(s1.forming, true);
+assert.equal(s1.bars[1].high, 344.20);
+assert.equal(s1.bars[1].close, 343.80);
+
+// After 2nd regular hour (11:30 EDT = 15:30 UTC): stray 350.49 is clamped to 346.50 so it never gets cut off later!
+const clock1130 = barEndUtc(aapl1h_reg, 1, h1, tz);
+const s2 = sliceForClock(aapl1d, d1, tz, clock1130, [{ tf: h1, bars: aapl1h_reg, tzOffset: tz }]);
+assert.equal(s2.forming, true);
+assert.equal(s2.bars[1].high, 346.50);
+assert.equal(s2.bars[1].close, 345.54);
+assert.ok(s2.bars[1].high <= aapl1d[1].high);
+
+// --- 3. MultiReplayController requests regular-session (ext: false) 1h donor for Yahoo 1D/1W when 4H has EXT on ---
+const requestedFeeds = [];
+function makeMockView(symbol, tf, all, ext = false) {
+  return {
+    destroyed: false,
+    state: { symbol, tf: tf.id },
+    tf,
+    meta: { tzOffset: tz },
+    feed: { ext },
+    bars: all.slice(),
+    replay: null,
+    lastCrosshair: null,
+    get lastBar() { return this.bars[this.bars.length - 1]; },
+    leaveMultiReplayPick() {},
+    attachMultiReplay(clock, speed) { this.replay = { all: all.slice(), idx: -1, speed, clock, managed: true, forming: false }; },
+    seedMultiReplay(clock, speed) { this.replay = { all: [], idx: -1, speed, clock, managed: true, forming: false }; },
+    applyReplayClock(clock, donors) {
+      const { closedIdx, bars, forming } = sliceForClock(this.replay.all, this.tf, tz, clock, donors);
+      this.replay.idx = closedIdx;
+      this.replay.clock = clock;
+      this.replay.forming = forming;
+      this.bars = bars;
+      return { newClosedBars: [], lastBar: this.lastBar || null, forming };
+    },
+    syncReplayBar() {},
+    showCrosshairAt() { this.lastCrosshair = null; },
+    endMultiReplay() { this.replay = null; },
+  };
+}
+
+const vNVDA4h = makeMockView('YAHOO:NVDA', h4, nvda4h, true);
+const vAAPL1d = makeMockView('YAHOO:AAPL', d1, aapl1d, false);
+const vSOXL1w = makeMockView('YAHOO:SOXL', w1, soxl1w, false);
+
+const ctrl = new MultiReplayController({
+  getViews: () => [vNVDA4h, vAAPL1d, vSOXL1w],
+  getActiveView: () => vNVDA4h,
+  createFeed: (symbol, tf, opts) => {
+    requestedFeeds.push({ symbol, tf: tf.id, ext: !!opts?.ext });
+    return {
+      loadInitial: async () => ({ meta: { tzOffset: tz }, bars: symbol === 'YAHOO:AAPL' && tf.id === '1h' ? aapl1h_reg : [] }),
+      close() {},
+    };
+  },
+});
+
+ctrl.pickAtView(vNVDA4h, 0);
+await new Promise((r) => setTimeout(r, 20));
+
+// Every Yahoo daily/weekly donor request must have ext: false and use 1h (not 4h ext)
+assert.ok(requestedFeeds.some((r) => r.symbol === 'YAHOO:AAPL' && r.tf === '1h' && r.ext === false));
+assert.ok(requestedFeeds.some((r) => r.symbol === 'YAHOO:SOXL' && r.tf === '1h' && r.ext === false));
+assert.ok(requestedFeeds.every((r) => r.ext === false));
+
+ctrl.stop(false);
+
+// --- 4. Calendar bounds & Crypto UTC/local alignment ---
+const sunNov15 = Date.UTC(2026, 10, 15, 0, 0, 0) / 1000;
+assert.equal(barUtcBounds([{ time: sunNov15, open: 100, high: 120, low: 95, close: 118, volume: 80000 }], 0, w1, tz).endChart - sunNov15, 7 * DAY);
+const oct31 = Date.UTC(2026, 9, 31, 0, 0, 0) / 1000;
+assert.equal(barUtcBounds([{ time: oct31, open: 1, high: 2, low: 1, close: 2, volume: 1 }], 0, mo1, tz).endChart, Date.UTC(2026, 11, 1) / 1000);
+
+const monUtc = Date.UTC(2026, 10, 16, 0, 0, 0) / 1000;
+const crypto5m = [{ time: monUtc + tz, utcTime: monUtc, open: 90000, high: 90500, low: 89900, close: 90400, volume: 12 }];
+const crypto1W = [
+  { time: monUtc - 7 * DAY, open: 85000, high: 90000, low: 84000, close: 90000, volume: 5000 },
+  { time: monUtc,           open: 90000, high: 99000, low: 88000, close: 97000, volume: 9000 },
+];
+const cs1w = sliceForClock(crypto1W, w1, 0, barEndUtc(crypto5m, 0, m5, tz), [{ tf: m5, bars: crypto5m, tzOffset: tz }]);
+assert.equal(cs1w.forming, true);
+assert.equal(cs1w.bars[1].close, 90400);
+
+// --- 5. Draggable replay bar position clamping ---
+const clamped = clampReplayPosition({ x: 9999, y: -50 }, { width: 1200, height: 800 }, { width: 320, height: 40 });
+assert.equal(clamped.x, 1200 - 320 - 8);
+assert.equal(clamped.y, 8);
+
+console.log('multi-replay.test.mjs: all assertions passed');

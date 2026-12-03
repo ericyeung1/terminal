@@ -1,0 +1,22 @@
+services:
+  wickline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wickline:local
+    container_name: wickline
+    ports:
+      - "${WICKLINE_PORT:-5173}:5173"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=5173
+      - WICKLINE_DATA_DIR=/data
+      - MOOMOO_API_KEY=${MOOMOO_API_KEY}
+      - MOOMOO_API_SECRET=${MOOMOO_API_SECRET}
+      - MOOMOO_WS_URL=${MOOMOO_WS_URL:-wss://webapi-quote.moomoo.com/ws}
+    volumes:
+      - wickline-data:/data
+    restart: unless-stopped
+
+volumes:
+  wickline-data:

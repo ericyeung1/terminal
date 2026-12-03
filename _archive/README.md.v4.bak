@@ -1,0 +1,27 @@
+# Wickline — Multi-Chart Synchronized Bar Replay (Docker Edition v4)
+
+Patched build of [keptaduona/wickline](https://github.com/keptaduona/wickline) (MIT License) with **multi-chart bar replay synchronized to the smallest timeframe**, regular-session forming candles on `1D`/`1W`/`1M` that never get cut off at bar close, aligned multi-timeframe crosshairs, and a draggable replay control panel.
+
+## What Changed in v4
+
+- **Fixed `1D` / `1W` / `1M` Forming Candle High/Low Cutoff:**
+  - Yahoo's daily/weekly/monthly stock bars only cover regular market hours (`09:30–16:00`), whereas previously the background donor inherited Extended Hours (`prepost=1`) from `4H`—injecting pre-market/after-hours highs (and `Vol 0.00` pre-market candles) that disappeared and visibly cut off the wick once the day closed.
+  - Yahoo `1D`/`1W`/`1M` charts now always use **regular-session intraday donors (`ext: false`)**—automatically selecting regular-session `1H` when stepping on `2H`/`4H`—plus a zero-lookahead OHLC consistency guard so intraday feed discrepancies never overshoot the official candle's range.
+- **Fixed Crosshair Alignment Across Timeframes (`1D`/`1W` ↔ `4H`):**
+  - Previously, hovering `19 Oct` on a `1D` chart synced to `00:00`, causing `4H` charts (whose first bar is `03:00` or `09:30`) to land one day early on `16 Oct 19:00`.
+  - Crosshair sync and replay-pick hover guides now match each hovered bar's full `[start, end)` interval (`findCrosshairIndex`), so `1D`, `1W`, and `4H` point to the exact same date.
+- **Cleaner Replay Charts:**
+  - Suppresses live `Overnight` / `Pre` / `Post` price lines during bar replay so today's live price no longer squashes historical replay y-axes.
+
+## Quick Start (Windows PowerShell)
+
+1. Extract `wickline-multi-replay-v4.zip` and open PowerShell inside the `wickline` folder.
+2. Rebuild and start the container:
+   ```powershell
+   docker compose up -d --build
+   ```
+3. Hard-refresh your browser (`Ctrl+Shift+R`) at **http://localhost:5173**.
+4. *(Optional)* Run the unit tests inside the container:
+   ```powershell
+   docker exec wickline node test/multi-replay.test.mjs
+   ```
