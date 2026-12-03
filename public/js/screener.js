@@ -125,6 +125,19 @@ export class Screener {
       window.addEventListener('pointerup', up);
     });
     this.setHeight(store.get('screenerHeight', 430), false);
+    this._replayDay = '';
+    this._replayDebounce = null;
+    window.addEventListener('wickline-replay-change', (ev) => {
+      const clk = Math.floor(ev.detail?.clock || 0);
+      const day = clk > 0 ? new Date(clk * 1000).toISOString().slice(0, 10) : '';
+      if (day === this._replayDay) return;
+      this._replayDay = day;
+      this._updateReplayBadge(day);
+      if (this.isOpen) {
+        clearTimeout(this._replayDebounce);
+        this._replayDebounce = setTimeout(() => this.load(), 400);
+      }
+    });
     this.renderSub();
   }
 
@@ -153,6 +166,9 @@ export class Screener {
   async open() {
     this.el.hidden = false;
     document.body.classList.add('screener-open');
+    const clk = Math.floor(window.__wicklineReplayClock || 0);
+    this._replayDay = clk > 0 ? new Date(clk * 1000).toISOString().slice(0, 10) : '';
+    this._updateReplayBadge(this._replayDay);
     window.dispatchEvent(new Event('resize'));
     if ((await dataMode()) !== 'server') {
       this.body.innerHTML = `<div class="st-empty"><b>${t('sc.desktopOnly')}</b>
@@ -176,7 +192,13 @@ export class Screener {
     clearTimeout(this.timer);
     const market = this.state.market;
     try {
-      const r = await fetch(apiUrl(`api/screener?market=${encodeURIComponent(market)}`));
+      const asOf = Math.floor(window.__wicklineReplayClock || 0);
+      if (asOf > 0 && (!this.data || !this.data.simulated || this.data.asOf !== asOf)) {
+        const dStr = new Date(asOf * 1000).toISOString().slice(0, 10);
+        this.body.innerHTML = `<div class="st-empty"><b>Simulated Screener (${dStr})</b><span>Scanning historical bars up to ${dStr}�K</span></div>`;
+      }
+      const q = asOf > 0 ? `market=${encodeURIComponent(market)}&asOf=${asOf}` : `market=${encodeURIComponent(market)}`;
+      const r = await fetch(apiUrl(`api/screener?${q}`));
       const j = await r.json();
       if (market !== this.state.market) return; // another market was picked meanwhile (its load is under way)
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
@@ -189,10 +211,24 @@ export class Screener {
     if (!this.isOpen) return;
     // Faster while the trend metrics are still being calculated.
     const busy = this.data && this.data.tech.done < this.data.tech.total;
-    this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
+    if (!this.data?.simulated) this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
   }
 
   save() { store.set('screener', this.state); }
+
+  _updateReplayBadge(day) {
+    const hdr = this.el?.querySelector('.sc-head, .panel-head, header') || this.el?.firstElementChild;
+    if (!hdr) return;
+    let badge = this.el.querySelector('#sc-replay-badge');
+    if (!day) { badge?.remove(); return; }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = 'sc-replay-badge';
+      badge.style.cssText = 'margin-left:8px;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(245,158,11,0.18);color:#f59e0b;border:1px solid rgba(245,158,11,0.45);';
+      hdr.appendChild(badge);
+    }
+    badge.textContent = `REPLAY �P ${day}`;
+  }
 
   onChange(e) {
     const k = e.target.dataset?.f;

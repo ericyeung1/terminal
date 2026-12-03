@@ -1,8 +1,19 @@
+
+function _emitReplayClock(replay) {
+  const raw = replay ? (replay._lastBarTime ?? replay.all?.[replay.idx]?.t ?? replay.all?.[replay.idx]?.time ?? replay.clock ?? 0) : 0;
+  const clock = typeof raw === 'number' ? raw
+    : (typeof raw === 'string' ? Math.floor(Date.parse(raw) / 1000)
+    : (raw && typeof raw === 'object' && raw.year ? Math.floor(Date.UTC(raw.year, raw.month - 1, raw.day) / 1000) : 0));
+  if (window.__wicklineReplayClock === clock) return;
+  window.__wicklineReplayClock = clock;
+  window.dispatchEvent(new CustomEvent('wickline-replay-change', { detail: { clock } }));
+}
 // One chart cell: its own symbol, timeframe, data feed, indicators (built-in and scripts),
 // compare symbols, drawings, alerts lines and legend. The app shell creates one per layout cell.
 // Bar replay also lives here: the chart shows history up to a chosen candle and steps forward.
 
 import * as LWC from '../vendor/lightweight-charts.mjs';
+window.__LWC = LWC;
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName } from './datafeed.js';
 import { tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
@@ -432,7 +443,7 @@ export class ChartView {
     this.lastFlush = 0;
     this.lastTickAt = 0;
     this.destroyed = false;
-    this.replay = null;          // { all, idx, clock, playing, speed, timer } while replaying
+    this.replay = null; _emitReplayClock(null);          // { all, idx, clock, playing, speed, timer } while replaying
     this.replayPick = false;     // choosing the replay's first candle
     this.paperLines = new Map(); // id -> { spec, line } (paper-trading positions, stops, orders)
     this.paperFills = [];
@@ -451,6 +462,7 @@ export class ChartView {
 
     VIEWS.add(this);
     this.bindEvents();
+    this._bindChartContextMenu();
     this.rebuildSeries();
     this.priceAxisActions = new PriceAxisActions(this);
     for (const c of this.state.compares) this.startCompare(c);
@@ -1775,7 +1787,7 @@ export class ChartView {
       this.bars = older.concat(this.bars);
       if (this.replay) {
         this.replay.all = older.concat(this.replay.all);
-        if (this.replay.idx >= 0) this.replay.idx += older.length;
+        if (this.replay.idx >= 0) this.replay.idx += older.length; _emitReplayClock(this.replay);
       }
       this.renderAll(false); // the chart keeps its scroll position when data is prepended
       added = older.length;
@@ -2102,7 +2114,7 @@ export class ChartView {
   seedMultiReplay(clock, speed = 1) {
     clearInterval(this.replay?.timer);
     this.setExtended(null);
-    this.replay = { all: [], idx: -1, playing: false, speed, timer: null, clock, managed: true, forming: false };
+    this.replay = { all: [], idx: -1, playing: false, speed, timer: null, clock, managed: true, forming: false }; _emitReplayClock(this.replay);
     this.setStatus('replay');
   }
 
@@ -2115,7 +2127,7 @@ export class ChartView {
     this.q('.rp-banner').hidden = true;
     this.q('.rp-pick').hidden = true;
     this.setExtended(null);
-    this.replay = { all, idx: -1, playing: false, speed, timer: null, clock, managed: true, more: prevMore, forming: false };
+    this.replay = { all, idx: -1, playing: false, speed, timer: null, clock, managed: true, more: prevMore, forming: false }; _emitReplayClock(this.replay);
     this.setStatus('replay');
   }
 
@@ -2171,6 +2183,7 @@ export class ChartView {
     r.idx = closedIdx;
     r.clock = clock;
     r.forming = forming;
+    _emitReplayClock({ clock });
 
     const newClosedBars = closedIdx > prevClosedIdx && closedIdx >= 0
       ? r.all.slice(Math.max(0, prevClosedIdx + 1), closedIdx + 1)
@@ -2220,7 +2233,7 @@ export class ChartView {
     this.leaveMultiReplayPick();
     clearInterval(this.replay?.timer);
     const hadReplay = !!this.replay;
-    this.replay = null;
+    this.replay = null; _emitReplayClock(null);
     this.q('.replay-bar').hidden = true;
     this.setStatus(this.feedStatus || 'connecting');
     if (reloadLive && hadReplay) this.load();
@@ -2325,7 +2338,7 @@ export class ChartView {
   /** A replay from a window of history (w: { bars, more } from feed.loadWindow) at target, or its first bar. */
   startWindowReplay(w, target) {
     clearInterval(this.replay?.timer);
-    if (!this.replay?.managed) this.replay = null;
+    if (!this.replay?.managed) this.replay = null; _emitReplayClock(null);
     this.bars = w.bars;
     this.renderAll(true);
     let i = this.indexAtOrBefore(target);
@@ -2380,13 +2393,13 @@ export class ChartView {
     this.q('.rp-banner').hidden = true;
     this.q('.rp-pick').hidden = true;
     this.setExtended(null);
-    this.replay = { all, idx: i, playing: false, speed, timer: null, clock: 0 };
+    this.replay = { all, idx: i, playing: false, speed, timer: null, clock: 0 }; _emitReplayClock(this.replay);
     this.bars = all.slice(0, i + 1);
     const range = this.chart.timeScale().getVisibleLogicalRange();
     const width = range ? Math.max(30, range.to - range.from) : 150;
     this.renderAll(false, true);
     this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.8, to: i + width * 0.2 });
-    this.replay.clock = this.replayClock();
+    this.replay.clock = this.replayClock(); _emitReplayClock(this.replay);
     this.q('.replay-bar').hidden = false;
     this.q('[data-rp="speed"]').value = String(speed);
     this.syncReplayBar();
@@ -2410,6 +2423,7 @@ export class ChartView {
     this.bars.push(bar);
     this.markDirty(this.bars.length - 1);
     r.clock = this.replayClock();
+    _emitReplayClock({ ...r, _lastBarTime: bar?.t ?? bar?.time });
     this.syncReplayBar();
     this.hooks.onReplay?.(this, 'bar', bar);
     return true;
@@ -2453,6 +2467,7 @@ export class ChartView {
       play.innerHTML = opts.playing ? ICON_PAUSE : ICON_PLAY;
       play.classList.toggle('on', !!opts.playing);
       bar.querySelector('[data-rp="speed"]').value = String(opts.speed);
+      if (opts.timeSec != null) _emitReplayClock({ clock: opts.timeSec });
       const d = opts.timeSec != null ? new Date(opts.timeSec * 1000) : null;
       const pad = (x) => String(x).padStart(2, '0');
       const stamp = d
@@ -2485,7 +2500,7 @@ export class ChartView {
 
   endReplay(notice) {
     clearInterval(this.replay?.timer);
-    this.replay = null;
+    this.replay = null; _emitReplayClock(null);
     this.q('.replay-bar').hidden = true;
     this.setStatus(this.feedStatus || 'connecting');
     this.hooks.onReplay?.(this, 'stop', notice);
@@ -2498,7 +2513,7 @@ export class ChartView {
     if (this.replay.managed) {
       this.replay.all = bars;
       const { closedIdx, bars: sliced } = sliceForClock(bars, this.tf, tz, clock);
-      this.replay.idx = closedIdx;
+      this.replay.idx = closedIdx; _emitReplayClock(this.replay);
       this.bars = sliced;
       queueMicrotask(() => {
         if (this.replay) {
@@ -2516,10 +2531,10 @@ export class ChartView {
     }
     this.pauseReplay();
     this.replay.all = bars;
-    this.replay.idx = i;
+    this.replay.idx = i; _emitReplayClock(this.replay);
     this.bars = bars.slice(0, i + 1);
     this.q('.replay-bar').hidden = false;
-    queueMicrotask(() => { if (this.replay) { this.replay.clock = this.replayClock(); this.syncReplayBar(); this.setStatus('replay'); this.hooks.onReplay?.(this, 'resume'); } });
+    queueMicrotask(() => { if (this.replay) { this.replay.clock = this.replayClock(); _emitReplayClock(this.replay); this.syncReplayBar(); this.setStatus('replay'); this.hooks.onReplay?.(this, 'resume'); } });
   }
 
   // --- paper trading: lines, markers and the quick-trade buttons -------------------
@@ -2879,4 +2894,120 @@ export class ChartView {
     this.rebuildSeries();
     this.hooks.onChange?.(this);
   }
+
+  _bindChartContextMenu() {
+    const host = this.q('.chart-canvas') || this.q('.chart-body') || this.el;
+    if (!host) return;
+    host.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = host.getBoundingClientRect();
+      const y = e.clientY - rect.top;
+      let price = null;
+      try {
+        const p = this.main?.coordinateToPrice?.(y);
+        if (Number.isFinite(p)) price = p;
+      } catch {}
+      this._openChartContextMenu(e.clientX, e.clientY, price);
+    });
+  }
+
+  _openChartContextMenu(x, y, price) {
+    document.querySelectorAll('.wl-chart-ctx').forEach((n) => n.remove());
+    const menu = document.createElement('div');
+    menu.className = 'wl-chart-ctx';
+    menu.style.cssText = 'position:fixed;z-index:99999;min-width:210px;background:#161b22;color:#e6edf3;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:4px 0;box-shadow:0 12px 32px rgba(0,0,0,0.55);font-size:12.5px;user-select:none;';
+
+    const pStr = price != null ? (this.formatPrice ? this.formatPrice(price) : price.toFixed(2)) : null;
+    const inReplay = !!this.replay;
+
+    const items = [
+      { label: 'Reset Chart View', action: () => {
+        try {
+          this.chart?.timeScale?.().fitContent();
+          this.chart?.priceScale?.('right')?.applyOptions?.({ autoScale: true });
+        } catch {}
+      }},
+      ...(pStr ? [{ label: `Copy Price (${pStr})`, action: () => {
+        navigator.clipboard?.writeText?.(String(pStr)).catch(() => {});
+      }}] : []),
+      { sep: true },
+      { label: pStr ? `Add Alert at ${pStr}` : 'Add Alert...', action: () => {
+        if (this.hooks?.onAlertAt && price != null) this.hooks.onAlertAt(this, price);
+        else document.querySelector('[data-panel="alerts"], #btn-alerts, [title*="Alert" i]')?.click();
+      }},
+      { label: 'Paper Trade...', action: () => {
+        document.querySelector('[data-dock="paper"], #btn-paper, [title*="Paper" i]')?.click();
+      }},
+      { label: inReplay ? 'Exit Bar Replay' : 'Bar Replay (Pick Candle)', action: () => {
+        if (inReplay) {
+          if (this.hooks?.onReplayAction) this.hooks.onReplayAction(this, 'exit');
+          else this.endReplay?.();
+        } else {
+          if (this.hooks?.onReplayAction) this.hooks.onReplayAction(this, 'pick');
+          else this.startReplayPick?.();
+        }
+      }},
+      { sep: true },
+      { label: 'Toggle Extended Hours', action: () => {
+        try {
+          if (typeof this.setExtended === 'function') this.setExtended(!this.state?.extended);
+          else document.querySelector('[data-action="extended"], #btn-ext')?.click();
+        } catch {}
+      }},
+      { label: 'Remove All Drawings', danger: true, action: () => {
+        try {
+          if (this.drawings?.clear) this.drawings.clear();
+          else if (this.drawings?.removeAll) this.drawings.removeAll();
+        } catch {}
+      }},
+      { sep: true },
+      { label: 'Chart Settings...', action: () => {
+        document.querySelector('#btn-settings, [data-action="settings"], [title*="Setting" i]')?.click();
+      }},
+    ];
+
+    for (const it of items) {
+      if (it.sep) {
+        const hr = document.createElement('div');
+        hr.style.cssText = 'height:1px;background:rgba(255,255,255,0.09);margin:4px 0;';
+        menu.appendChild(hr);
+        continue;
+      }
+      const btn = document.createElement('div');
+      btn.textContent = it.label;
+      btn.style.cssText = `padding:7px 14px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;color:${it.danger ? '#f87171' : '#e6edf3'};`;
+      btn.addEventListener('mouseenter', () => { btn.style.background = 'rgba(255,255,255,0.08)'; });
+      btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        close();
+        it.action();
+      });
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 210;
+    const mh = menu.offsetHeight || 260;
+    const left = Math.min(x, window.innerWidth - mw - 8);
+    const top = Math.min(y, window.innerHeight - mh - 8);
+    menu.style.left = Math.max(8, left) + 'px';
+    menu.style.top = Math.max(8, top) + 'px';
+
+    const close = () => {
+      menu.remove();
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('wheel', close, true);
+    };
+    const onDown = (ev) => { if (!menu.contains(ev.target)) close(); };
+    const onKey = (ev) => { if (ev.key === 'Escape') close(); };
+    setTimeout(() => {
+      window.addEventListener('mousedown', onDown, true);
+      window.addEventListener('keydown', onKey, true);
+      window.addEventListener('wheel', close, true);
+    }, 0);
+  }
+
 }

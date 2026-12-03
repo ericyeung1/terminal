@@ -45,7 +45,7 @@ export function newsSymbol(full) {
 }
 
 /** "3m", "2h", "Mon 14:05" for older ones. */
-export function ago(ts, now = Date.now() / 1000) {
+export function ago(ts, now = (window.__wicklineReplayClock || Date.now() / 1000)) {
   const s = Math.max(0, now - ts);
   if (s < 60) return t('news.ago.now');
   if (s < 3600) return t('news.ago.m', { n: Math.floor(s / 60) });
@@ -54,7 +54,7 @@ export function ago(ts, now = Date.now() / 1000) {
 }
 
 /** "in 2h 14m", "in 3d 4h", "now". */
-export function countdown(ts, now = Date.now() / 1000) {
+export function countdown(ts, now = (window.__wicklineReplayClock || Date.now() / 1000)) {
   const s = ts - now;
   if (s <= 60) return t('news.in.now');
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
@@ -96,6 +96,23 @@ export class NewsPanel {
     this.body = $('#nw-body');
     this.news = null; // last /api/news (top stories)
     this.symbolNews = null; // last /api/news?symbol=
+    this._replayClk = 0;
+    this._replayDebounce = null;
+    window.addEventListener('wickline-replay-change', (ev) => {
+      const clk = Math.floor(ev.detail?.clock || 0);
+      if (clk === this._replayClk) return;
+      this._replayClk = clk;
+      this._updateReplayBadge(clk);
+      if (this.isOpen) {
+        this.render();
+        this.renderCalendar();
+        clearTimeout(this._replayDebounce);
+        this._replayDebounce = setTimeout(() => {
+          this.loadNews();
+          this.loadCalendar();
+        }, 200);
+      }
+    });
     this.cal = null;
     this.seen = null; // story ids already shown, to highlight new ones
     this.newsGen = 0; // so a slow response from an earlier request can't start a second refresh loop
@@ -147,6 +164,7 @@ export class NewsPanel {
       return;
     }
     if (!this.news) this.body.innerHTML = `<div class="st-empty"><b>${t('news.loadingAll')}</b><span>${t('news.loadingAllBody')}</span></div>`;
+    this._updateReplayBadge(Math.floor(window.__wicklineReplayClock || 0));
     this.loadNews();
     this.loadCalendar();
     // Keep "in 2h 14m" and "5m ago" current between refreshes.
@@ -168,6 +186,45 @@ export class NewsPanel {
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
+  _ensureRefreshBtn() {
+    const hdr = this.el?.querySelector('.ed-bar, .panel-head, header') || this.el?.firstElementChild;
+    if (!hdr || this.el.querySelector('#nw-manual-refresh')) return;
+    const btn = document.createElement('button');
+    btn.id = 'nw-manual-refresh';
+    btn.type = 'button';
+    btn.textContent = '↻ Refresh';
+    btn.title = 'Refresh News, Economic Calendar & Earnings';
+    btn.style.cssText = 'margin-left:8px;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(255,255,255,0.08);color:#e5e7eb;border:1px solid rgba(255,255,255,0.18);cursor:pointer;';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = '↻ Refreshing...';
+      this._updateReplayBadge(Math.floor(window.__wicklineReplayClock || 0));
+      try {
+        await Promise.allSettled([this.loadNews(), this.loadCalendar()]);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '↻ Refresh';
+      }
+    });
+    hdr.appendChild(btn);
+  }
+
+  _updateReplayBadge(clk) {
+    this._ensureRefreshBtn();
+    const hdr = this.el?.querySelector('.ed-bar, .panel-head, header') || this.el?.firstElementChild;
+    if (!hdr) return;
+    let badge = this.el.querySelector('#nw-replay-badge');
+    if (!clk) { badge?.remove(); return; }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = 'nw-replay-badge';
+      badge.style.cssText = 'margin-left:8px;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(245,158,11,0.18);color:#f59e0b;border:1px solid rgba(245,158,11,0.45);';
+      hdr.appendChild(badge);
+    }
+    const d = new Date(clk * 1000);
+    badge.textContent = `REPLAY - ${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  }
+
   /** Called when the active chart changes: the symbol tab follows it. */
   syncSymbol() {
     if (!this.isOpen || (!this.news && !this.symbolNews)) return;
@@ -183,7 +240,9 @@ export class NewsPanel {
     const sym = this.state.view === 'symbol' ? this.symbol : '';
     const query = sym ? `symbol=${encodeURIComponent(sym)}` : `region=${encodeURIComponent(this.state.region)}`;
     try {
-      const r = await fetch(apiUrl(`api/news?${query}`));
+      const asOf = Math.floor(window.__wicklineReplayClock || 0);
+      const qFull = asOf > 0 ? `${query}${query ? '&' : ''}asOf=${asOf}` : query;
+      const r = await fetch(apiUrl(`api/news?${qFull}`));
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       if (gen !== this.newsGen) return;
@@ -196,14 +255,15 @@ export class NewsPanel {
     }
     if (!this.isOpen) return;
     this.render();
-    this.newsTimer = setTimeout(() => this.loadNews(), NEWS_EVERY);
+    if (!window.__wicklineReplayClock) this.newsTimer = setTimeout(() => this.loadNews(), NEWS_EVERY);
   }
 
   async loadCalendar() {
     clearTimeout(this.calTimer);
     const gen = ++this.calGen;
     try {
-      const r = await fetch(apiUrl('api/calendar'));
+      const asOf = Math.floor(window.__wicklineReplayClock || 0);
+      const r = await fetch(apiUrl(asOf > 0 ? `api/calendar?asOf=${asOf}` : 'api/calendar'));
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       if (gen !== this.calGen) return;
@@ -215,7 +275,7 @@ export class NewsPanel {
     }
     if (!this.isOpen) return;
     this.renderCalendar();
-    this.calTimer = setTimeout(() => this.loadCalendar(), CALENDAR_EVERY);
+    if (!window.__wicklineReplayClock) this.calTimer = setTimeout(() => this.loadCalendar(), CALENDAR_EVERY);
   }
 
   onChange(e) {
@@ -313,7 +373,7 @@ export class NewsPanel {
       if (this.seen) for (const id of ids) if (!this.seen.has(id)) fresh.add(id);
       this.seen = new Set([...(this.seen || []), ...ids]);
     }
-    const now = Date.now() / 1000;
+    const now = (window.__wicklineReplayClock || Date.now() / 1000);
     const row = (s) => {
       const also = s.sources.slice(1).map((x) => `${x.source}: ${x.title}`).join('\n');
       const flag = s.breaking ? `<span class="nw-flag breaking">${t('news.breaking')}</span>` : s.hot ? `<span class="nw-flag hot">${t('news.hot')}</span>` : '';
@@ -355,8 +415,8 @@ export class NewsPanel {
     if (!box) return;
     const st = this.state;
     const c = this.cal;
-    const now = Date.now() / 1000;
-    const startOfYesterday = new Date(new Date().toDateString()).getTime() / 1000 - 86400;
+    const now = (window.__wicklineReplayClock || Date.now() / 1000);
+    const startOfYesterday = new Date(new Date(now * 1000).toDateString()).getTime() / 1000 - 86400;
     let content;
     let next = '';
     if (!c) {
@@ -454,7 +514,7 @@ export class NewsPanel {
   }
 
   renderClock() {
-    const now = Date.now() / 1000;
+    const now = (window.__wicklineReplayClock || Date.now() / 1000);
     this.body.querySelectorAll('.nw-time[data-t]').forEach((el) => { el.textContent = ago(Number(el.dataset.t), now); });
     this.body.querySelectorAll('.nw-next-item[data-next]').forEach((el) => { el.querySelector('.nw-count').textContent = countdown(Number(el.dataset.next), now); });
   }

@@ -22,7 +22,24 @@ export class QuoteList {
     this.items = [];
     this.active = null;
     this.quotes = new Map();
-    this.stream = new QuoteStream((full, q) => this.onQuote(full, q), { useCredits: !!opts.useCredits });
+    this._replayClock = window.__wicklineReplayClock || 0;
+    this._replayTimer = null;
+    this.stream = new QuoteStream((full, q) => {
+      if (this._replayClock > 0) return;
+      this.onQuote(full, q);
+    }, { useCredits: !!opts.useCredits });
+    window.addEventListener('wickline-replay-change', (e) => {
+      const clock = Number(e?.detail?.clock || 0);
+      this._replayClock = clock;
+      clearTimeout(this._replayTimer);
+      if (clock > 0) {
+        this._replayTimer = setTimeout(() => this._syncReplayQuotes(clock), 100);
+      } else {
+        this._syncReplayBadge(0);
+        const syms = this.items.filter((i) => !i.section).map((i) => i.full);
+        if (syms.length) this.stream.setSymbols(syms);
+      }
+    });
     el.addEventListener('click', (e) => {
       if (this.dragged) return; // the click that ends a drag
       const sec = e.target.closest('.wl-sec');
@@ -54,10 +71,47 @@ export class QuoteList {
       }
     }
     this.render();
-    this.stream.setSymbols(items.filter((i) => !i.section).map((i) => i.full));
+    const syms = items.filter((i) => !i.section).map((i) => i.full);
+    if (this._replayClock > 0) {
+      this._syncReplayQuotes(this._replayClock);
+    } else {
+      this.stream.setSymbols(syms);
+    }
   }
 
   stop() { this.stream.stop(); }
+
+  _syncReplayBadge(clock) {
+    let b = this.el.querySelector('.wl-replay-badge');
+    if (!clock) { if (b) b.remove(); return; }
+    if (!b) {
+      b = document.createElement('div');
+      b.className = 'wl-replay-badge';
+      b.style.cssText = 'font-size:11px;font-weight:600;color:#f59e0b;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:4px;padding:3px 8px;margin:4px 6px;display:flex;justify-content:space-between;align-items:center;';
+      this.el.prepend(b);
+    }
+    const d = new Date(clock * 1000).toISOString().slice(0, 10);
+    b.textContent = `REPLAY · ${d}`;
+  }
+
+  async _syncReplayQuotes(clock) {
+    if (!clock || clock !== this._replayClock) return;
+    this._syncReplayBadge(clock);
+    const syms = this.items.filter((i) => !i.section).map((i) => i.full);
+    if (!syms.length) return;
+    try {
+      const r = await fetch(`/api/yahoo/quotes?symbols=${encodeURIComponent(syms.join(','))}&asOf=${clock}`);
+      if (!r.ok || clock !== this._replayClock) return;
+      const data = await r.json();
+      for (const full of syms) {
+        const q = data[full];
+        if (q && Number.isFinite(q.price)) {
+          this.onQuote(full, { price: q.price, change: q.change });
+        }
+      }
+    } catch {}
+  }
+
 
   setActive(full) {
     this.active = full;

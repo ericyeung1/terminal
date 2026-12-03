@@ -1,3 +1,4 @@
+import { buildReplayReport, openReplayReportModal } from './replay-report.js';
 // The Paper trading panel: an order ticket, open positions, working orders, trade history and the
 // account, for the simulated account in paper.js. Live paper trades fill against live prices
 // (the charts' feeds plus a price stream for every symbol with a position or order). While a
@@ -71,7 +72,7 @@ export class TradingPanel {
     this.content = $('#tr-content');
     this.ticketEl = $('#tr-ticket');
     this.live = new PaperAccount({}, store.get('paper', null));
-    this.replayAccount = null; // shared practice account during synchronized multi-chart replay
+    if (this.replayAccount) { const _rep = buildReplayReport(this.replayAccount); openReplayReportModal(_rep); } this.replayAccount = null; // shared practice account during synchronized multi-chart replay
     const saved = store.get('paperTicket', {});
     this.ticket = { side: 'buy', type: 'market', qty: 1, price: '', sl: '', tp: '', useSl: false, useTp: false, ...saved };
     this.qtys = store.get('paperQty', {}); // symbol -> the last quantity traded (1 BTC and 1 share are very different)
@@ -247,7 +248,7 @@ export class TradingPanel {
       if (allFills.length) this.handleFills(acct, allFills);
     } else if (event === 'stop') {
       const acct = this.replayAccount;
-      this.replayAccount = null;
+      if (this.replayAccount) { const _rep = buildReplayReport(this.replayAccount); openReplayReportModal(_rep); } this.replayAccount = null;
       if (payload?.notice) this.toast(payload.notice);
       else if (acct && (acct.trades.length || Object.keys(acct.positions).length)) {
         const s = acct.stats();
@@ -288,7 +289,7 @@ export class TradingPanel {
       view.replayAccount.last[sym] = view.lastBar?.close;
     } else if (event === 'stop') {
       const acct = view.replayAccount;
-      view.replayAccount = null;
+      if (view.replayAccount) { const _rep = buildReplayReport(view.replayAccount); openReplayReportModal(_rep); } view.replayAccount = null;
       if (payload) this.toast(payload);
       else if (acct && (acct.trades.length || Object.keys(acct.positions).length)) {
         const s = acct.stats();

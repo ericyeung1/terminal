@@ -549,6 +549,56 @@ async function handleHistory(url, req, res) {
 }
 
 /** Last price, previous close and name for many symbols (Yahoo's spark endpoint, 20 per request). */
+
+const _replayQuoteBarCache = new Map();
+async function yahooReplayQuotes(symbols, asOf) {
+  const out = {};
+  const now = Date.now();
+  const toYahooSym = (raw) => {
+    let s = String(raw || '').trim();
+    if (s.includes(':')) s = s.split(':').pop();
+    if (/^[A-Z0-9]+USDT$/i.test(s)) return s.replace(/USDT$/i, '-USD');
+    if (/^[A-Z0-9]+USD$/i.test(s) && !s.includes('-') && s.length >= 6) return s.replace(/USD$/i, '-USD');
+    return s;
+  };
+  await Promise.all(symbols.map(async (rawSym) => {
+    const ySym = toYahooSym(rawSym);
+    if (!ySym) return;
+    let entry = _replayQuoteBarCache.get(ySym);
+    if (!entry || now - entry.ts > 600_000) {
+      try {
+        const u = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?range=5y&interval=1d`;
+        const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (r.ok) {
+          const j = await r.json();
+          const res0 = j?.chart?.result?.[0];
+          const ts = res0?.timestamp || [];
+          const closes = res0?.indicators?.quote?.[0]?.close || [];
+          const bars = [];
+          for (let i = 0; i < ts.length; i++) {
+            if (Number.isFinite(closes[i])) bars.push({ t: ts[i], c: closes[i] });
+          }
+          entry = { ts: now, bars };
+          _replayQuoteBarCache.set(ySym, entry);
+        }
+      } catch {}
+    }
+    const bars = entry?.bars || [];
+    if (!bars.length) return;
+    let lo = 0, hi = bars.length - 1, idx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (bars[mid].t <= asOf) { idx = mid; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    if (idx < 0) return;
+    const price = bars[idx].c;
+    const prev = idx > 0 ? bars[idx - 1].c : price;
+    const change = prev ? ((price - prev) / prev) * 100 : 0;
+    out[rawSym] = { price, change, time: bars[idx].t };
+  }));
+  return out;
+}
+
 async function yahooQuotes(symbols) {
   const chunks = [];
   for (let i = 0; i < symbols.length; i += 20) chunks.push(symbols.slice(i, i + 20));
@@ -725,6 +775,120 @@ function refreshTechnicals(market, symbols) {
 
 /** The screener's markets: 'us' (Nasdaq's full list), or a stock market of the heatmap (its largest companies). */
 const isScreenerMarket = (m) => m === 'us' || (Object.hasOwn(HEATMAP_MARKETS, m) && m !== 'crypto');
+
+
+const replayBarsCache = new Map(); // symbol -> { t, bars: [{t,o,h,l,c,v}] }
+const REPLAY_BARS_TTL = 2 * 3600 * 1000;
+const REPLAY_SCREENER_SIZE = 250;
+
+async function fetchDailyBars5y(sym) {
+  const hit = replayBarsCache.get(sym);
+  if (hit && Date.now() - hit.t < REPLAY_BARS_TTL) return hit.bars;
+  for (const host of YAHOO_HOSTS) {
+    try {
+      const r = await fetch(`https://${host}/v8/finance/chart/${encodeURIComponent(sym)}?range=5y&interval=1d`, {
+        headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(12000),
+      });
+      if (!r.ok) continue;
+      const res = (await r.json())?.chart?.result?.[0];
+      const ts = res?.timestamp || [];
+      const q = res?.indicators?.quote?.[0] || {};
+      const bars = [];
+      for (let i = 0; i < ts.length; i++) {
+        const c = q.close?.[i];
+        if (!Number.isFinite(c)) continue;
+        bars.push({
+          t: ts[i],
+          o: Number.isFinite(q.open?.[i]) ? q.open[i] : c,
+          h: Number.isFinite(q.high?.[i]) ? q.high[i] : c,
+          l: Number.isFinite(q.low?.[i]) ? q.low[i] : c,
+          c,
+          v: Number.isFinite(q.volume?.[i]) ? q.volume[i] : 0,
+        });
+      }
+      replayBarsCache.set(sym, { t: Date.now(), bars });
+      return bars;
+    } catch { /* try next host */ }
+  }
+  return [];
+}
+
+const replayScreenerCache = new Map(); // "market:YYYY-MM-DD" -> { t, body }
+async function screenerReplay(market = 'us', asOf) {
+  const dayKey = `${market}:${new Date(asOf * 1000).toISOString().slice(0, 10)}`;
+  const hit = replayScreenerCache.get(dayKey);
+  if (hit && Date.now() - hit.t < 300000) return hit.body;
+
+  let top, money = {};
+  if (market === 'us') {
+    const { rows: all } = await loadUniverse('us-stocks');
+    top = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, REPLAY_SCREENER_SIZE);
+  } else {
+    const list = await marketStocks(market, { getYahooSession, getUsCountries });
+    top = list.rows.slice(0, REPLAY_SCREENER_SIZE);
+    money = { cur: list.cur, capCur: list.capCur, fx: (await fxRates())[list.capCur] ?? null };
+  }
+
+  const barMap = new Map();
+  await mapLimit(top, 12, async (b) => {
+    const bars = await fetchDailyBars5y(b.s);
+    if (bars.length) barMap.set(b.s, bars);
+  });
+
+  const avg = (arr) => (arr.length ? arr.reduce((a, x) => a + x, 0) / arr.length : null);
+  const rows = [];
+  for (const b of top) {
+    const allBars = barMap.get(b.s);
+    if (!allBars) continue;
+    // Zero look-ahead: strictly bars on or before asOf
+    const bars = allBars.filter((x) => x.t <= asOf);
+    if (bars.length < 2) continue;
+
+    const last = bars[bars.length - 1];
+    const prev = bars[bars.length - 2];
+    const closes = bars.map((x) => x.c);
+    const tail252 = bars.slice(-252);
+    const tailVol = bars.slice(-64, -1).map((x) => x.v).filter((v) => v > 0);
+    const chgPct = prev.c ? ((last.c - prev.c) / prev.c) * 100 : 0;
+    const scale = b.p > 0 ? last.c / b.p : 1;
+
+    const synthQuote = {
+      symbol: b.s,
+      regularMarketPrice: last.c,
+      regularMarketPreviousClose: prev.c,
+      regularMarketChangePercent: chgPct,
+      regularMarketOpen: last.o,
+      regularMarketVolume: last.v,
+      averageDailyVolume3Month: avg(tailVol),
+      fiftyDayAverage: closes.length >= 50 ? avg(closes.slice(-50)) : null,
+      twoHundredDayAverage: closes.length >= 200 ? avg(closes.slice(-200)) : null,
+      fiftyTwoWeekHigh: Math.max(...tail252.map((x) => x.h)),
+      fiftyTwoWeekLow: Math.min(...tail252.map((x) => x.l)),
+      marketCap: b.m ? b.m * scale : null,
+    };
+
+    const tech = technicals(closes.slice(-260));
+    const row = buildRow(b, synthQuote, tech, asOf);
+    if (market !== 'us' && b.n) row.n = b.n;
+    rows.push(row);
+  }
+
+  const info = insights(rows);
+  for (const r of rows) { delete r.sma50; delete r.sma200; delete r.hi52; delete r.lo52; delete r.hi20; delete r.lo20; }
+  const body = gzipSync(JSON.stringify({
+    updated: Date.now(),
+    market,
+    simulated: true,
+    asOf,
+    ...money,
+    limited: false,
+    tech: { done: rows.length, total: rows.length },
+    insights: info,
+    rows,
+  }));
+  replayScreenerCache.set(dayKey, { t: Date.now(), body });
+  return body;
+}
 
 const screenerCache = new Map(); // market -> { t, body }
 async function screener(market = 'us') {
@@ -996,6 +1160,79 @@ async function yahooSymbolNews(symbol) {
  * { updated, region, symbol, stories, trending, quotes: { TICKER: { full, c, session } }, feeds: { ok, total } }
  */
 const newsCache = new Map(); // region -> { t, body }
+
+const replayNewsCache = new Map(); // key -> { t, body }
+async function newsReplay(symbol = '', region = 'us', asOf) {
+  const asOfMs = asOf * 1000;
+  const endD = new Date(asOfMs + 86400 * 1000).toISOString().slice(0, 10);
+  const lookbackDays = symbol ? 21 : 7;
+  const startD = new Date(asOfMs - lookbackDays * 86400 * 1000).toISOString().slice(0, 10);
+  const hourBucket = Math.floor(asOf / 3600);
+  const cacheKey = `${symbol}|${region}|${hourBucket}`;
+  const hit = replayNewsCache.get(cacheKey);
+  if (hit && Date.now() - hit.t < 600000) return hit.body;
+
+  const cleanSym = symbol ? symbol.replace(/^[A-Z]+:/, '').replace(/^US\./, '') : '';
+  const q = cleanSym
+    ? `${cleanSym} stock after:${startD} before:${endD}`
+    : `(stock market OR wall street OR earnings OR fed) after:${startD} before:${endD}`;
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=en-US&gl=US&ceid=US:en`;
+
+  const stories = [];
+  try {
+    const r = await fetch(rssUrl, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(12000) });
+    if (r.ok) {
+      const xml = await r.text();
+      const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+      const pick = (block, tag) => {
+        const m = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\/${tag}>`, 'i').exec(block);
+        if (!m) return '';
+        return m[1].replace(/^<!\[CDATA\[|\]\]>$/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+      };
+      let m;
+      while ((m = itemRe.exec(xml)) !== null) {
+        const b = m[1];
+        const title = pick(b, 'title');
+        const link = pick(b, 'link');
+        const pub = pick(b, 'pubDate');
+        const src = pick(b, 'source') || 'Google News';
+        const t = pub ? Math.floor(Date.parse(pub) / 1000) : 0;
+        // Strict zero look-ahead: only headlines published at or before replay date/time
+        if (!title || !t || t > asOf) continue;
+        stories.push({
+          title,
+          link,
+          source: src,
+          feed: 'google-replay',
+          t,
+          tickers: cleanSym ? [cleanSym] : [],
+          summary: '',
+        });
+      }
+    }
+  } catch (e) {
+    console.warn('newsReplay fetch error:', e.message);
+  }
+
+  const index = await getNameIndex(symbol ? symbolRegion(symbol) : region).catch(() => null);
+  const replayFeeds = { ...FEEDS_BY_ID, 'google-replay': { id: 'google-replay', name: 'Google News', weight: 1 } };
+  let built = buildStories(stories, { now: asOf, index, feeds: replayFeeds, maxAgeH: 24 * 30 });
+  built.sort((a, b) => b.t - a.t);
+  const body = {
+    updated: Date.now(),
+    region: symbol ? null : region,
+    symbol: symbol || null,
+    simulated: true,
+    asOf,
+    stories: built.slice(0, 120),
+    trending: [],
+    quotes: {},
+    feeds: { ok: 1, total: 1 },
+  };
+  replayNewsCache.set(cacheKey, { t: Date.now(), body });
+  return body;
+}
+
 async function news(symbol = '', region = 'us') {
   const hit = !symbol && newsCache.get(region);
   if (hit && Date.now() - hit.t < 20000) return hit.body;
@@ -1100,9 +1337,47 @@ async function intlEarnings(range) {
  * item has c: its country ("EU": the euro area).
  */
 let calendarCache = null;
-async function calendar() {
-  if (calendarCache && Date.now() - calendarCache.t < 60000) return calendarCache.body;
-  const day = (d) => new Date(Date.now() + d * 86400e3).toISOString().slice(0, 10);
+
+async function tvEconReplay(fromDay, toDay) {
+  const url = `https://economic-calendar.tradingview.com/events?from=${fromDay}T00:00:00.000Z&to=${toDay}T23:59:59.000Z&countries=US,CA,EU,GB,JP,CN,AU,DE,FR`;
+  try {
+    const r = await fetch(url, {
+      headers: {
+        'User-Agent': UA,
+        Origin: 'https://www.tradingview.com',
+        Referer: 'https://www.tradingview.com/',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!r.ok) return [];
+    const j = await r.json();
+    return (j.result || []).map((ev) => ({
+      t: Math.floor(Date.parse(ev.date) / 1000),
+      c: String(ev.country || 'US').toUpperCase(),
+      name: String(ev.title || '').trim(),
+      period: String(ev.period || '').trim(),
+      actual: typeof ev.actual === 'number' ? ev.actual : null,
+      forecast: typeof ev.forecast === 'number' ? ev.forecast : null,
+      prior: typeof ev.previous === 'number' ? ev.previous : null,
+      tier: ev.importance === 1 ? 3 : (ev.importance === 0 ? 2 : 1),
+    })).filter((e) => Number.isFinite(e.t) && e.name);
+  } catch (e) {
+    console.warn('tvEconReplay error:', e.message);
+    return [];
+  }
+}
+
+const replayCalendarCache = new Map();
+async function calendar(asOf = 0) {
+  const isReplay = asOf > 0;
+  const nowMs = isReplay ? asOf * 1000 : Date.now();
+  const cacheKey = isReplay ? Math.floor(asOf / 3600) : null;
+  if (!isReplay && calendarCache && Date.now() - calendarCache.t < 60000) return calendarCache.body;
+  if (isReplay) {
+    const hit = replayCalendarCache.get(cacheKey);
+    if (hit && Date.now() - hit.t < 600000) return hit.body;
+  }
+  const day = (d) => new Date(nowMs + d * 86400e3).toISOString().slice(0, 10);
   const range = [{ operator: 'gte', operands: ['startdatetime', day(-2)] }, { operator: 'lte', operands: ['startdatetime', day(9)] }];
   const [econ, earn, fomc, list, intl] = await Promise.allSettled([
     econReleases(range),
@@ -1112,20 +1387,36 @@ async function calendar() {
     intlEarnings(range),
   ]);
   if (econ.status === 'rejected' && earn.status === 'rejected') throw Object.assign(new Error(`Couldn't load the calendar: ${econ.reason?.message}`), { status: 502 });
-  const from = Date.now() / 1000 - 2 * 86400, to = Date.now() / 1000 + 9 * 86400;
+  const from = nowMs / 1000 - 2 * 86400, to = nowMs / 1000 + 9 * 86400;
   const listed = list.status === 'fulfilled' ? new Set(list.value.rows.map((r) => r.s)) : null;
   const fed = (fomc.value || []).filter((e) => e.t >= from && e.t <= to).map((e) => ({ ...e, c: 'US' }));
   // The Fed's own schedule (with projections and the press conference) replaces Yahoo's line for it.
   const yahooFed = (e) => fomc.value?.length && e.c === 'US' && /fomc|fed funds/i.test(e.name);
+  let econRows = [...(econ.value ? shapeEcon(econ.value).filter((e) => !yahooFed(e)) : []), ...fed].sort((a, b) => a.t - b.t);
+  if (isReplay && econRows.length < 3) {
+    const tvRows = await tvEconReplay(day(-2), day(9));
+    if (tvRows.length) econRows = [...tvRows, ...fed].sort((a, b) => a.t - b.t);
+  }
+  let earnRows = [
+    ...(earn.value ? shapeEarnings(earn.value, listed, { minCap: 1e9 }).slice(0, 250).map((e) => ({ ...e, c: 'US' })) : []),
+    ...(intl.value || []),
+  ].sort((a, b) => a.t - b.t || (b.m || 0) - (a.m || 0));
+
+  // Zero look-ahead: hide Actual / Surprise values for events scheduled after replay timestamp
+  if (isReplay) {
+    econRows = econRows.map((e) => e.t > asOf ? { ...e, actual: null, act: null, revised: null, rev: null } : e);
+    earnRows = earnRows.map((e) => e.t > asOf ? { ...e, actual: null, act: null, epsActual: null, surprise: null, surp: null, pct: null } : e);
+  }
+
   const body = {
     updated: Date.now(),
-    econ: [...(econ.value ? shapeEcon(econ.value).filter((e) => !yahooFed(e)) : []), ...fed].sort((a, b) => a.t - b.t),
-    earnings: [
-      ...(earn.value ? shapeEarnings(earn.value, listed, { minCap: 1e9 }).slice(0, 250).map((e) => ({ ...e, c: 'US' })) : []),
-      ...(intl.value || []),
-    ].sort((a, b) => a.t - b.t || (b.m || 0) - (a.m || 0)),
+    simulated: isReplay,
+    asOf: isReplay ? asOf : undefined,
+    econ: econRows,
+    earnings: earnRows,
   };
-  calendarCache = { t: Date.now(), body };
+  if (isReplay) replayCalendarCache.set(cacheKey, { t: Date.now(), body });
+  else calendarCache = { t: Date.now(), body };
   return body;
 }
 
@@ -1905,12 +2196,17 @@ async function handleApi(url, req, res) {
     }
     if (url.pathname === '/api/yahoo/quotes') {
       const symbols = (p.get('symbols') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);
+      const asOf = Number(p.get('asOf') || 0);
+      if (asOf > 0) {
+        return sendJson(res, 200, await yahooReplayQuotes(symbols, asOf));
+      }
       return sendJson(res, 200, await yahooQuotes(symbols));
     }
     if (url.pathname === '/api/screener') {
       const market = p.get('market') || 'us';
       if (!isScreenerMarket(market)) return sendJson(res, 400, { error: 'Unknown market' });
-      const body = await screener(market);
+      const asOf = Number(p.get('asOf')) || 0;
+      const body = asOf > 0 ? await screenerReplay(market, asOf) : await screener(market);
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
     }
@@ -1935,9 +2231,9 @@ async function handleApi(url, req, res) {
       const region = p.get('region') || 'us';
       if (symbol && !/^[A-Z0-9.\-^=]{1,12}$/.test(symbol)) return sendJson(res, 400, { error: 'bad symbol' });
       if (!Object.hasOwn(NEWS_REGIONS, region)) return sendJson(res, 400, { error: 'bad region' });
-      return sendJson(res, 200, await news(symbol, region));
+      return sendJson(res, 200, await (Number(p.get('asOf')) > 0 ? newsReplay(symbol, region, Number(p.get('asOf'))) : news(symbol, region)));
     }
-    if (url.pathname === '/api/calendar') return sendJson(res, 200, await calendar());
+    if (url.pathname === '/api/calendar') return sendJson(res, 200, await calendar(Number(p.get('asOf')) || 0));
     if (url.pathname === '/api/fearandgreed') return sendJson(res, 200, await fetchFearAndGreed());
     if (url.pathname === '/api/cryptocap') {
       const id = (p.get('id') || '').toUpperCase();

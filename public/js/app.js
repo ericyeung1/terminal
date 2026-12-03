@@ -1798,3 +1798,81 @@ $('#set-updates').addEventListener('change', (e) => {
   if (!e.target.checked) { window.wicklineDesktop?.cancelUpdate?.()?.catch?.(() => {}); selfRel = null; } // opted out: stop a download and the install at quit
   updateCheck();
 });
+
+
+// Replay Trade Review: switches chart to symbol, zooms to trade window, and places native Buy/Sell arrows
+window.__reviewReplayTrade = async (tr) => {
+  if (!activeView || !tr?.symbol) return;
+
+  if (activeView.state?.symbol !== tr.symbol) {
+    await activeView.setSymbol(tr.symbol);
+  }
+
+  setTimeout(() => {
+    try {
+      const series = activeView.main || activeView.mainSeries || activeView.series;
+      if (!series) return;
+
+      // Clear previous replay review markers
+      if (window.__rpMarkerPlugin) {
+        try { window.__rpMarkerPlugin.setMarkers([]); } catch {}
+      }
+
+      const toSec = (t) => (!t ? 0 : (t > 1e12 ? Math.floor(t / 1000) : Math.floor(t)));
+      const t1 = toSec(tr.openTime);
+      const t2 = toSec(tr.closeTime);
+
+      // Snap timestamps to the nearest available bar on the chart so arrows always render
+      const bars = activeView.bars || activeView.data || [];
+      const snap = (sec) => {
+        if (!sec || !bars.length) return sec;
+        let best = bars[0].time, bestD = Infinity;
+        for (const b of bars) {
+          const bt = typeof b.time === 'number' ? b.time : 0;
+          const d = Math.abs(bt - sec);
+          if (d < bestD) { bestD = d; best = bt; }
+        }
+        return best;
+      };
+
+      const isLong = String(tr.side || 'long').toLowerCase() !== 'short';
+      const markers = [];
+      if (t1) {
+        markers.push({
+          time: snap(t1),
+          position: isLong ? 'belowBar' : 'aboveBar',
+          color: isLong ? '#22c55e' : '#ef4444',
+          shape: isLong ? 'arrowUp' : 'arrowDown',
+          text: `${isLong ? 'BUY' : 'SHORT'} ${tr.qty} @ ${tr.entry ? tr.entry.toFixed(2) : ''}`,
+        });
+      }
+      if (t2) {
+        markers.push({
+          time: snap(t2),
+          position: isLong ? 'aboveBar' : 'belowBar',
+          color: isLong ? '#ef4444' : '#22c55e',
+          shape: isLong ? 'arrowDown' : 'arrowUp',
+          text: `${isLong ? 'SELL' : 'COVER'} @ ${tr.exit ? tr.exit.toFixed(2) : ''}`,
+        });
+      }
+      markers.sort((a, b) => a.time - b.time);
+
+      if (typeof (window.__LWC || window.LightweightCharts)?.createSeriesMarkers === 'function') {
+        window.__rpMarkerPlugin = (window.__LWC || window.LightweightCharts).createSeriesMarkers(series, markers);
+      } else if (typeof series.setMarkers === 'function') {
+        series.setMarkers(markers);
+      }
+
+      // Zoom chart to the trade window
+      const ts = activeView.chart?.timeScale?.();
+      if (ts && (t1 || t2)) {
+        const lo = Math.min(t1 || t2, t2 || t1);
+        const hi = Math.max(t1 || t2, t2 || t1);
+        const pad = Math.max(86400 * 7, Math.floor((hi - lo) * 0.5));
+        ts.setVisibleRange({ from: lo - pad, to: hi + pad });
+      }
+    } catch (e) {
+      console.warn('Trade review arrows error:', e);
+    }
+  }, 600);
+};
