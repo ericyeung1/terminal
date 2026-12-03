@@ -112,7 +112,21 @@ export class SymbolSearch {
     this.el.querySelector('.close').addEventListener('click', () => this.close());
     this.list.addEventListener('click', (e) => {
       const row = e.target.closest('[data-i]');
-      if (row) this.pick(Number(row.dataset.i));
+      if (!row) return;
+      const idx = Number(row.dataset.i);
+      if (this.mode !== 'open' && window.__wicklineToggleWatchlist && this.rows[idx]) {
+        const symKey = this.rows[idx].full || this.rows[idx].symbol;
+        const added = window.__wicklineToggleWatchlist(symKey);
+        const b = row.querySelector('.wl-add-btn');
+        if (b) {
+          b.innerHTML = added ? '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.5l2.5 2.5L10 3"/></svg>' : '+';
+          b.style.borderColor = added ? '#22c55e' : 'rgba(255,255,255,0.18)';
+          b.style.background = added ? 'rgba(34,197,94,0.18)' : 'rgba(255,255,255,0.06)';
+          b.style.color = added ? '#4ade80' : '#e6edf3';
+        }
+        return;
+      }
+      this.pick(idx);
     });
   }
 
@@ -161,7 +175,7 @@ export class SymbolSearch {
           <span class="sr-ticker">${esc(r.ticker)}</span>
           <span class="sr-name">${esc(r.name)}</span>
           <span class="sr-type">${esc(typeLabel(r.type))}</span>
-          <span class="sr-src">${exch ? `<span class="sr-exch">${esc(typeLabel(exch))}</span>` : ''}<span class="sr-badge" data-src="${src.key}" title="${esc(t('search.dataFrom', { source: src.label }))}">${esc(src.label)}</span></span>
+          <span class="sr-src">${exch ? `<span class="sr-exch">${esc(typeLabel(exch))}</span>` : ''}<span class="sr-badge" data-src="${src.key}" title="${esc(t('search.dataFrom', { source: src.label }))}">${esc(src.label)}</span>${this.mode !== 'open' ? (() => { const symKey = r.full || r.symbol; const added = (window.__wicklineWatchlist?.() || []).includes(symKey); return `<button type="button" class="wl-add-btn" data-add-i="${i}" style="margin-left:8px;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;border:1px solid ${added ? '#22c55e' : 'rgba(255,255,255,0.18)'};background:${added ? 'rgba(34,197,94,0.18)' : 'rgba(255,255,255,0.06)'};color:${added ? '#4ade80' : '#e6edf3'};cursor:pointer;">${added ? '<svg width="13" height="13" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.5l2.5 2.5L10 3"/></svg>' : '+'}</button>`; })() : ''}</span>
         </div>`;
     });
     if (!rows.length) html = `<div class="sr-empty">${q ? t('search.searching') : t('search.typeToSearch')}</div>`;

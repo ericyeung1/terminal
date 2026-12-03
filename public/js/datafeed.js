@@ -29,6 +29,7 @@ export const SOURCES = {
   ...EXCHANGE_SOURCES,
   CRYPTOCAP: { name: 'CoinMarketCap', crypto: false },
   YAHOO: { name: 'Yahoo Finance', crypto: false },
+  MOOMOO: { name: 'Moomoo', crypto: false },
 };
 
 export function parseSymbol(full) {
@@ -40,6 +41,7 @@ export function parseSymbol(full) {
 /** Ticker as shown to people, e.g. BTCUSDT.P for a perpetual. */
 export function displayTicker(full) {
   const { source, ticker } = parseSymbol(full);
+  if (source === 'MOOMOO') return ticker.replace(/^US\./, '');
   return ticker + (SOURCES[source]?.suffix || '');
 }
 
@@ -802,6 +804,7 @@ export function createFeed(symbol, tf, opts = {}) {
   if (source === 'COINBASE') return new CoinbaseFeed(ticker, tf);
   if (isExchangeSource(source)) return new ExchangeFeed(source, ticker, tf);
   if (source === 'CRYPTOCAP') return new CryptocapFeed(ticker, tf);
+  if (source === 'MOOMOO') return new YahooFeed('MOOMOO:' + ticker, tf, opts);
   return new YahooFeed(ticker, tf, opts);
 }
 
@@ -1011,12 +1014,56 @@ export class QuoteStream {
     if (by.COINBASE) this.startCoinbase(by.COINBASE, gen);
     for (const src of Object.keys(EXCHANGE_SOURCES)) if (by[src]) streamExchangeQuotes(this, src, by[src], gen);
     if (by.CRYPTOCAP) streamCryptocapQuotes(this, by.CRYPTOCAP, gen);
-    const yahoo = Object.entries(by).filter(([k]) => !SOURCES[k]?.crypto && k !== 'CRYPTOCAP').flatMap(([, v]) => v);
+    if (by.MOOMOO) this.startMoomoo(by.MOOMOO, gen);
+    const yahoo = Object.entries(by).filter(([k]) => !SOURCES[k]?.crypto && k !== 'CRYPTOCAP' && k !== 'MOOMOO').flatMap(([, v]) => v);
     if (yahoo.length) this.startYahoo(yahoo, gen);
   }
 
   emit(full, price, open) {
     this.onQuote(full, { price, change: open ? ((price - open) / open) * 100 : null });
+  }
+
+  startMoomoo(tickers, gen) {
+    const prevByTicker = new Map();
+    const lastByTicker = new Map();
+    const byShort = new Map();
+    for (const t of tickers) byShort.set(t.replace(/^US\./i, '').toUpperCase(), t);
+
+    // 1. Staggered 1D snapshot fetches (prevClose for Chg% + initial Last)
+    tickers.forEach((t, idx) => {
+      const timer = setTimeout(() => {
+        if (gen !== this.gen) return;
+        fetch('/api/moomoo-oauth/chart?symbol=' + encodeURIComponent(t) + '&tf=1D')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (gen !== this.gen || !d) return;
+            const bars = d.bars || [];
+            const last = lastByTicker.get(t) ?? d.meta?.price ?? bars.at(-1)?.close;
+            const prev = bars.length >= 2 ? bars.at(-2).close : bars.at(-1)?.open;
+            if (prev) prevByTicker.set(t, +prev);
+            if (last != null) this.emit('MOOMOO:' + t, +last, prev ? +prev : null);
+          })
+          .catch(() => {});
+      }, idx * 150);
+      this.timers.push(timer);
+    });
+
+    // 2. Live SSE stream from Moomoo OAuth
+    const es = new EventSource('/api/moomoo-oauth/stream?symbols=' + encodeURIComponent(tickers.join(',')));
+    es.onmessage = (ev) => {
+      if (gen !== this.gen) return;
+      try {
+        const tick = JSON.parse(ev.data);
+        if (!tick || tick.p == null) return;
+        const raw = String(tick.s || '').toUpperCase();
+        const t = tickers.find((x) => x.toUpperCase() === raw) || byShort.get(raw.replace(/^US\./, ''));
+        if (t) {
+          lastByTicker.set(t, +tick.p);
+          this.emit('MOOMOO:' + t, +tick.p, prevByTicker.get(t) || null);
+        }
+      } catch {}
+    };
+    this.unsubs.push(() => es.close());
   }
 
   startBinance(src, tickers, gen) {

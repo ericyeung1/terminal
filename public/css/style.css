@@ -1400,3 +1400,5 @@ select.field, .pe-field select, .pop-field select, .st-props select {
 .fg-pop-score-box.fg-extreme-greed .fg-pop-score { color: #0ecb81; }
 .fg-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--border); }
 .fg-row b { font-variant-numeric: tabular-nums; }
+
+.src-moomoo, [data-source="MOOMOO"] .src-dot { color: #ff6a00; }

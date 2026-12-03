@@ -1346,6 +1346,9 @@ scriptStore.onChange(() => { if (!indModal.hidden) renderIndicatorList(); });
 let watchSymbols = cleanList(store.get('watchlist', DEFAULT_WATCHLIST)) || [...DEFAULT_WATCHLIST];
 const collapsedSections = new Set(store.get('watchlistCollapsed', []));
 const saveCollapsed = () => store.set('watchlistCollapsed', [...collapsedSections]);
+window.__wicklineWatchlist = () => watchSymbols;
+window.__wicklineAddWatchlist = (sym) => { if (sym && !watchSymbols.includes(sym)) setWatchlist([...watchSymbols, sym]); };
+window.__wicklineToggleWatchlist = (sym) => { if (!sym) return false; if (watchSymbols.includes(sym)) { setWatchlist(watchSymbols.filter((s) => s !== sym)); return false; } setWatchlist([...watchSymbols, sym]); return true; };
 const watchlistList = new QuoteList($('#wl-rows'), {
   onSelect: (full) => activeView?.setSymbol(full),
   onRemove: (full) => setWatchlist(watchSymbols.filter((s) => s !== full)),

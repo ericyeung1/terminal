@@ -1320,7 +1320,7 @@ class MoomooStreamer {
 
         // Ticker / quote push
         const d = msg.data || msg;
-        const rawSymbol = d.symbol || d.code || '';
+        const rawSymbol = msg.symbol || d.symbol || d.code || '';
         if (rawSymbol) {
           const symbol = rawSymbol.replace(/^US\./, '').toUpperCase();
           const price = Number(d.last_price || d.price || d.cur_price || 0);
@@ -1328,7 +1328,7 @@ class MoomooStreamer {
             const tick = {
               s: symbol,
               p: price,
-              t: Number(d.timestamp || Date.now()),
+              t: Number(d.data_time_ms || msg.timestamp || d.timestamp || Date.now()),
               m: 1,
               v: Number(d.volume || 0),
             };
@@ -1474,7 +1474,7 @@ class MoomooOAuthStreamer {
   async isConfigured() { return this.oauth.isConfigured(); }
 
   formatSymbol(symbol) {
-    const s = symbol.trim().toUpperCase();
+    const s = symbol.trim().replace(/^MOOMOO:/i, '').toUpperCase();
     return s.includes('.') ? s : `US.${s}`;
   }
 
@@ -1548,13 +1548,19 @@ class MoomooOAuthStreamer {
           return;
         }
         const d = msg.data || msg;
-        const rawSymbol = d.symbol || d.code || '';
+        const rawSymbol = msg.symbol || d.symbol || d.code || '';
         if (rawSymbol) {
           const symbol = rawSymbol.replace(/^US\./, '').toUpperCase();
           const price = Number(d.last_price || d.price || d.cur_price || 0);
           if (price) {
-            const tick = { s: symbol, p: price, t: Number(d.timestamp || Date.now()), m: 1, v: Number(d.volume || 0) };
-            for (const c of this.clients) if (c.symbols.has(symbol)) c.send(tick);
+            const baseTick = { p: price, t: Number(d.data_time_ms || msg.timestamp || d.timestamp || Date.now()), m: 1, v: Number(d.volume || 0) };
+            const fullCode = rawSymbol.toUpperCase();
+            for (const c of this.clients) {
+              for (const sub of c.symbols) {
+                const norm = sub.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
+                if (norm === symbol || sub.toUpperCase() === fullCode) c.send({ ...baseTick, s: sub });
+              }
+            }
           }
         }
       } catch (err) { console.error('[Moomoo OAuth WS] parse error:', err.message); }
@@ -1595,6 +1601,82 @@ class MoomooOAuthStreamer {
 
 const moomooOAuth = new MoomooOAuth({ dataDir: process.env.WICKLINE_DATA_DIR || path.join(os.homedir(), '.wickline') });
 const moomooOAuthStreamer = new MoomooOAuthStreamer(moomooOAuth);
+
+const MOOMOO_KTYPE = {
+  '1m': 1, '3m': 10, '5m': 6, '10m': 26, '15m': 7, '30m': 8,
+  '1h': 9, '2h': 14, '3h': 29, '4h': 15, '1D': 2, '1W': 3, '1M': 4,
+};
+
+async function moomooRestGet(pathAndQuery) {
+  const token = await moomooOAuth.getValidAccessToken();
+  if (!token) throw Object.assign(new Error('Moomoo OAuth not connected'), { status: 401 });
+  const r = await fetch(`https://webapi.moomoo.com${pathAndQuery}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+  const json = await r.json().catch(() => null);
+  if (!r.ok || !json || (json.ret_code !== undefined && json.ret_code !== 0)) {
+    throw Object.assign(new Error(json?.ret_msg || json?.message || `Moomoo HTTP ${r.status}`), { status: r.status === 401 ? 401 : 502 });
+  }
+  return json.data || json;
+}
+
+async function moomooSearch(q) {
+  const data = await moomooRestGet(`/api/v1.0/quote/search-quote?keyword=${encodeURIComponent(q)}&page_size=15`);
+  return (data.items || []).map((x) => ({
+    symbol: x.code,
+    name: x.name || x.code,
+    exchange: x.market || 'US',
+    type: x.sec_type || 'Stock',
+  }));
+}
+
+async function moomooChart(symbol, tf = '1D', prepost = false) {
+  const code = symbol.includes('.') ? symbol.toUpperCase() : `US.${symbol.toUpperCase()}`;
+  const ktype = MOOMOO_KTYPE[tf] || 2;
+  const ext = prepost && ktype !== 2 && ktype !== 3 && ktype !== 4 ? 1 : 0;
+  const data = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=${ext}`);
+  const list = data.kline_list || [];
+  const bars = list.map((k) => {
+    const t = Math.floor(Number(k.time_key) / 1000);
+    return {
+      time: t,
+      utcTime: t,
+      open: Number(k.open_price),
+      high: Number(k.high_price),
+      low: Number(k.low_price),
+      close: Number(k.close_price),
+      volume: Number(k.volume || 0),
+    };
+  }).filter((b) => Number.isFinite(b.time) && Number.isFinite(b.close));
+  const last = bars[bars.length - 1];
+  const first = list[0] || {};
+  return {
+    meta: {
+      symbol: code,
+      name: first.name || code,
+      currency: code.startsWith('HK.') ? 'HKD' : 'USD',
+      exchange: code.split('.')[0] || 'US',
+      type: 'EQUITY',
+      precision: 2,
+      price: last?.close ?? null,
+      tzOffset: 0,
+      sessionOpen: null,
+    },
+    bars,
+  };
+}
+
+function handleMoomooStream(url, req, res) {
+  const symbols = new Set((url.searchParams.get('symbols') || '').split(',').map((s) => s.trim().replace(/^US\./i, '').toUpperCase()).filter(Boolean).slice(0, 100));
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', ...CORS });
+  res.write('retry: 3000\n\n');
+  const client = { symbols, send: (tick) => res.write(`data: ${JSON.stringify(tick)}\n\n`) };
+  moomooOAuthStreamer.attach(client);
+  const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+  req.on('close', () => { clearInterval(ping); moomooOAuthStreamer.detach(client); });
+}
+
 
 onServerProxyChange(() => streamer.restart());
 
@@ -1743,6 +1825,20 @@ async function fetchFearAndGreed() {
 async function handleApi(url, req, res) {
   const p = url.searchParams;
   
+  
+  if (url.pathname === '/api/moomoo-oauth/search') {
+    const q = (p.get('q') || '').trim();
+    return sendJson(res, 200, q ? await moomooSearch(q) : []);
+  }
+  if (url.pathname === '/api/moomoo-oauth/chart') {
+    const symbol = p.get('symbol');
+    if (!symbol) return sendJson(res, 400, { error: 'symbol required' });
+    return sendJson(res, 200, await moomooChart(symbol, p.get('tf') || '1D', p.get('prepost') === '1'));
+  }
+  if (url.pathname === '/api/moomoo-oauth/stream') {
+    return handleMoomooStream(url, req, res);
+  }
+
   if (url.pathname === '/api/moomoo-oauth/status') {
     return sendJson(res, 200, await moomooOAuth.getStatus());
   }
@@ -1802,7 +1898,8 @@ async function handleApi(url, req, res) {
       return res.end(body);
     }
     if (url.pathname === '/api/yahoo/chart') {
-      const symbol = p.get('symbol');
+    const symbol = p.get('symbol');
+    if (symbol && symbol.startsWith('MOOMOO:')) return sendJson(res, 200, await moomooChart(symbol.slice(7), p.get('tf') || '1D', p.get('prepost') === '1'));
       if (!symbol) return sendJson(res, 400, { error: 'symbol required' });
       return sendJson(res, 200, await yahooChart(symbol, p.get('tf') || '1D', p.get('live') === '1', p.get('prepost') === '1'));
     }
