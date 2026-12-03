@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { MoomooOAuth } from './moomoo-oauth.mjs';
 // OPTIONAL Wickline server. The app in public/ is a static site that runs anywhere without it.
 // Running this adds keyless stock data: it relays Yahoo Finance (which blocks direct browser
 // requests from other sites), the live Yahoo price stream, Yahoo screeners and live Nasdaq lists.
@@ -68,7 +69,7 @@ export const PAGE_CONNECT_SRC = [
 
 // The app page: scripts only from the app itself (no inline code, no eval), connections only to
 // the sites above. public/index.html has the same policy in a <meta> tag for a static copy of the
-// site, which also lets it reach any https: server (Settings → Advanced: Server URL) or a local one.
+// site, which also lets it reach any https: server (Settings ??Advanced: Server URL) or a local one.
 // The page served from here gets both, and the stricter one wins.
 export const PAGE_CSP = [
   "default-src 'self'",
@@ -122,7 +123,7 @@ async function yahooGet(pathAndQuery, ttlMs) {
   throw lastErr;
 }
 
-// Timeframe → Yahoo request settings: yahooPlan() in public/js/timeframes.js. Any timeframe works:
+// Timeframe ??Yahoo request settings: yahooPlan() in public/js/timeframes.js. Any timeframe works:
 // Yahoo's own interval when it has one, else bars grouped by session from a smaller one (2h from
 // 60m, 45m from 15m). `spacing` is the base bar length, used to merge Yahoo's irregular "live" points.
 const DAY = 86400;
@@ -143,7 +144,7 @@ function sessionOpens(m, off, prepost) {
   };
   const tp = m.tradingPeriods;
   const lists = Array.isArray(tp) ? [tp] : tp ? [prepost && !option ? tp.pre : null, tp.regular] : [];
-  const byDay = new Map(); // chart day → its earliest open
+  const byDay = new Map(); // chart day ??its earliest open
   for (const list of lists) {
     for (const p of Array.isArray(list) ? list.flat() : []) {
       const s = at(p);
@@ -273,7 +274,7 @@ async function yahooChart(symbol, tf, live, prepost = false) {
   if (params.has('period2')) params.set('period2', String(Math.floor(Date.now() / 60000) * 60));
   // Yahoo keeps an option contract's intraday history only as 1-minute bars (the last 7 days):
   // build other intraday timeframes from those. A contract's symbol (underlying, yymmdd, C/P,
-  // strike × 1000: "SPY261204C00690000") goes there straight away, as its own interval is always empty.
+  // strike ? 1000: "SPY261204C00690000") goes there straight away, as its own interval is always empty.
   const fromMinutes = !cfg.daily && cfg.interval !== '1m';
   const minutes = async () => {
     const one = new URLSearchParams({ interval: '1m', range: live ? '1d' : '7d', includePrePost: 'false' });
@@ -842,7 +843,7 @@ const NEWS_REGIONS = {
   au: { markets: ['AU'], trending: 'AU' },
 };
 
-/** The news region a chart symbol trades in: "HSBA.L" → 'gb', "NVDA" → 'us'. */
+/** The news region a chart symbol trades in: "HSBA.L" ??'gb', "NVDA" ??'us'. */
 const SUFFIX_REGION = { L: 'gb', DE: 'eu', F: 'eu', PA: 'eu', AS: 'eu', MI: 'eu', MC: 'eu', SW: 'eu', ST: 'eu', T: 'asia', HK: 'asia', SS: 'asia',
   SZ: 'asia', KS: 'asia', KQ: 'asia', TW: 'asia', TWO: 'asia', NS: 'in', BO: 'in', TO: 'ca', V: 'ca', AX: 'au' };
 const symbolRegion = (symbol) => SUFFIX_REGION[/\.([A-Z]+)$/.exec(symbol)?.[1]] || 'us';
@@ -885,7 +886,7 @@ async function fxRates() {
   return fxCache.rates;
 }
 
-// Company → country of its US listings (Nasdaq's list), to spot foreign companies' lines abroad.
+// Company ??country of its US listings (Nasdaq's list), to spot foreign companies' lines abroad.
 let usCo = { t: 0, map: null };
 async function getUsCountries() {
   try {
@@ -1455,6 +1456,146 @@ class YahooStreamer {
 
 const streamer = new YahooStreamer();
 const moomooStreamer = new MoomooStreamer();
+
+class MoomooOAuthStreamer {
+  constructor(oauth) {
+    this.oauth = oauth;
+    this.ws = null;
+    this.refs = new Map();
+    this.clients = new Set();
+    this.authenticated = false;
+    this.retry = 0;
+    this.idleTimer = null;
+    this.refreshTimer = null;
+    this.lastError = null;
+    this.wsUrl = process.env.MOOMOO_WS_URL || 'wss://webapi-quote.moomoo.com/ws';
+  }
+
+  async isConfigured() { return this.oauth.isConfigured(); }
+
+  formatSymbol(symbol) {
+    const s = symbol.trim().toUpperCase();
+    return s.includes('.') ? s : `US.${s}`;
+  }
+
+  subscribeSymbols(symbols) {
+    if (!this.ws || this.ws.readyState !== 1 || !this.authenticated) return;
+    this.ws.send(JSON.stringify({ id: `sub-${Date.now()}`, action: 'subscribe', quote: symbols.map(s => this.formatSymbol(s)) }));
+  }
+
+  unsubscribeSymbols(symbols) {
+    if (!this.ws || this.ws.readyState !== 1 || !this.authenticated) return;
+    this.ws.send(JSON.stringify({ id: `unsub-${Date.now()}`, action: 'unsubscribe', quote: symbols.map(s => this.formatSymbol(s)) }));
+  }
+
+  attach(client) {
+    this.clients.add(client);
+    const fresh = [];
+    for (const s of client.symbols) {
+      const n = this.refs.get(s) || 0;
+      this.refs.set(s, n + 1);
+      if (!n) fresh.push(s);
+    }
+    clearTimeout(this.idleTimer);
+    if (!this.ws || this.ws.readyState > 1) this.connect();
+    else if (fresh.length && this.ws.readyState === 1 && this.authenticated) this.subscribeSymbols(fresh);
+  }
+
+  detach(client) {
+    if (!this.clients.delete(client)) return;
+    const gone = [];
+    for (const s of client.symbols) {
+      const n = (this.refs.get(s) || 1) - 1;
+      if (n <= 0) { this.refs.delete(s); gone.push(s); } else this.refs.set(s, n);
+    }
+    if (gone.length && this.ws?.readyState === 1 && this.authenticated) this.unsubscribeSymbols(gone);
+    if (!this.refs.size) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = setTimeout(() => { if (!this.refs.size) this.disconnect(); }, 30000);
+    }
+  }
+
+  async connect() {
+    if (typeof WebSocket === 'undefined') return;
+    if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+    const token = await this.oauth.getValidAccessToken().catch((e) => { this.lastError = e.message; return null; });
+    if (!token) return;
+    const ws = new WebSocket(this.wsUrl);
+    this.ws = ws;
+    ws.onopen = () => {
+      this.retry = 0;
+      ws.send(JSON.stringify({ action: 'auth', data: { auth_type: 'oauth2', authorization: `Bearer ${token}` } }));
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString());
+        if (msg.session_id) {
+          this.authenticated = true;
+          this.lastError = null;
+          clearInterval(this.refreshTimer);
+          this.refreshTimer = setInterval(async () => {
+            if (!this.ws || this.ws.readyState !== 1 || !this.authenticated) return;
+            try {
+              const t = await this.oauth.getValidAccessToken();
+              if (t) this.ws.send(JSON.stringify({ action: 'refresh', data: { auth_type: 'oauth2', authorization: `Bearer ${t}` } }));
+            } catch (e) { this.lastError = e.message; }
+          }, 5 * 60 * 1000);
+          if (this.refs.size) this.subscribeSymbols([...this.refs.keys()]);
+          return;
+        }
+        if (msg.code !== undefined && msg.code !== 0) {
+          this.lastError = msg.message || `Moomoo OAuth error ${msg.code}`;
+          return;
+        }
+        const d = msg.data || msg;
+        const rawSymbol = d.symbol || d.code || '';
+        if (rawSymbol) {
+          const symbol = rawSymbol.replace(/^US\./, '').toUpperCase();
+          const price = Number(d.last_price || d.price || d.cur_price || 0);
+          if (price) {
+            const tick = { s: symbol, p: price, t: Number(d.timestamp || Date.now()), m: 1, v: Number(d.volume || 0) };
+            for (const c of this.clients) if (c.symbols.has(symbol)) c.send(tick);
+          }
+        }
+      } catch (err) { console.error('[Moomoo OAuth WS] parse error:', err.message); }
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      clearInterval(this.refreshTimer);
+      this.ws = null;
+      this.authenticated = false;
+      if (!this.refs.size) return;
+      setTimeout(() => { if (!this.ws && this.refs.size) this.connect(); }, Math.min(1000 * 2 ** this.retry++, 30000));
+    };
+    ws.onerror = (err) => { this.lastError = err?.message || 'WebSocket connection error'; };
+  }
+
+  disconnect() {
+    clearInterval(this.refreshTimer);
+    clearTimeout(this.idleTimer);
+    this.authenticated = false;
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+  }
+
+  async testConnection(timeoutMs = 5000) {
+    if (!(await this.isConfigured())) return { ok: false, error: 'Moomoo OAuth not connected' };
+    if (this.authenticated) return { ok: true, status: 'connected' };
+    await this.connect();
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (this.authenticated) return { ok: true, status: 'connected' };
+      if (this.lastError) return { ok: false, error: this.lastError };
+      await new Promise(r => setTimeout(r, 200));
+    }
+    return { ok: false, error: this.lastError || 'OAuth gateway connection timed out' };
+  }
+}
+
+const moomooOAuth = new MoomooOAuth({ dataDir: process.env.WICKLINE_DATA_DIR || path.join(os.homedir(), '.wickline') });
+const moomooOAuthStreamer = new MoomooOAuthStreamer(moomooOAuth);
+
 onServerProxyChange(() => streamer.restart());
 
 function handleStream(url, req, res) {
@@ -1468,11 +1609,13 @@ function handleStream(url, req, res) {
   res.write('retry: 3000\n\n');
   const client = { symbols, send: (tick) => res.write(`data: ${JSON.stringify(tick)}\n\n`) };
   if (moomooStreamer.isConfigured()) moomooStreamer.attach(client);
+  moomooOAuthStreamer.isConfigured().then(ok => { if (ok) moomooOAuthStreamer.attach(client); });
   streamer.attach(client);
   const ping = setInterval(() => res.write(': ping\n\n'), 20000);
   req.on('close', () => {
     clearInterval(ping);
     if (moomooStreamer.isConfigured()) moomooStreamer.detach(client);
+    moomooOAuthStreamer.detach(client);
     streamer.detach(client);
   });
 }
@@ -1599,6 +1742,31 @@ async function fetchFearAndGreed() {
 
 async function handleApi(url, req, res) {
   const p = url.searchParams;
+  
+  if (url.pathname === '/api/moomoo-oauth/status') {
+    return sendJson(res, 200, await moomooOAuth.getStatus());
+  }
+  if (url.pathname === '/api/moomoo-oauth/login') {
+    const authUrl = await moomooOAuth.createAuthorizeUrl();
+    res.writeHead(302, { Location: authUrl });
+    return res.end();
+  }
+  if ((url.pathname === '/api/moomoo-oauth/callback' || url.pathname === '/api/moomoo/oauth/callback')) {
+    await moomooOAuth.handleCallback(p.get('code'), p.get('state'));
+    moomooOAuthStreamer.disconnect();
+    moomooOAuthStreamer.connect();
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end('<script>window.opener?.postMessage({type:"moomoo-oauth-done"},"*");window.close();</script><p>Moomoo OAuth connected. You can close this window.</p>');
+  }
+  if (url.pathname === '/api/moomoo-oauth/test') {
+    return sendJson(res, 200, await moomooOAuthStreamer.testConnection());
+  }
+  if (url.pathname === '/api/moomoo-oauth/logout' && req.method === 'POST') {
+    await moomooOAuth.logout();
+    moomooOAuthStreamer.disconnect();
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', ...(moomooStreamer.isConfigured() ? ['moomoo-ws'] : []), 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', ...(history ? ['history'] : [])] });
   if (url.pathname === '/api/test/connection') {
     const testResult = await moomooStreamer.testConnection();

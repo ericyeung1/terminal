@@ -434,6 +434,20 @@
         <label><span data-i18n="app.set.language">Language</span><select id="set-lang" class="field"></select></label>
         <label class="set-check"><input type="checkbox" id="set-fg" checked><span>Show CNN Fear &amp; Greed Index on top bar</span></label>
                 <div id="set-mode" class="set-mode"></div>
+        
+        <!-- Moomoo OAuth 2.1 Data Source -->
+        <div id="set-moomoo-oauth-box" class="set-conn-box" style="margin: 12px 0; padding: 10px; background: var(--panel-2); border-radius: var(--radius); border: 1px solid var(--border);">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px;">
+            <span style="font-weight: 600;">Moomoo (OAuth 2.1)</span>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" id="set-moomoo-oauth-connect" class="btn-primary" style="padding: 4px 10px; font-size: 12px;">Connect Moomoo</button>
+              <button type="button" id="set-moomoo-oauth-test" class="btn-ghost" style="padding: 4px 10px; font-size: 12px; border: 1px solid var(--border); border-radius: var(--radius);" hidden>Test OAuth</button>
+              <button type="button" id="set-moomoo-oauth-disconnect" class="btn-ghost" style="padding: 4px 10px; font-size: 12px;" hidden>Disconnect</button>
+            </div>
+          </div>
+          <div id="set-moomoo-oauth-result" style="font-size: 12px; color: var(--muted); line-height: 1.4;">Not connected. Click "Connect Moomoo" to sign in via OAuth 2.1.</div>
+        </div>
+
         <!-- Data Sources Server & Moomoo Connection Test -->
         <div id="set-conn-test-box" class="set-conn-box" style="margin: 12px 0; padding: 10px; background: var(--panel-2); border-radius: var(--radius); border: 1px solid var(--border);">
           <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
@@ -499,5 +513,6 @@
   <div id="alert-toasts" class="alert-toasts" aria-live="assertive"></div>
 
   <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/moomoo-oauth-ui.js"></script>
 </body>
 </html>
