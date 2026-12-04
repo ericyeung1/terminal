@@ -1878,6 +1878,20 @@ class MoomooOAuthStreamer {
           if (price) {
             const baseTick = { p: price, t: Number(d.data_time_ms || msg.timestamp || d.timestamp || Date.now()), m: 1, v: Number(d.volume || 0) };
             const fullCode = rawSymbol.toUpperCase();
+              /* moomoo-ext-sessions */
+              for (const [key, sess] of [['pre_market', 0], ['after_market', 2], ['overnight', 3]]) {
+                const x = d[key];
+                const xp = Number(x?.price);
+                if (!Number.isFinite(xp) || xp <= 0) continue;
+                const xt = Number(x.data_time_ms) || Date.now();
+                if (Date.now() - xt > 15 * 60 * 1000) continue;
+                for (const c of this.clients) {
+                  for (const sub of c.symbols) {
+                    const norm = sub.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
+                    if (norm === symbol || sub.toUpperCase() === fullCode) c.send({ p: xp, t: xt, m: sess, v: Number(x.volume || 0), s: sub });
+                  }
+                }
+              }
             for (const c of this.clients) {
               for (const sub of c.symbols) {
                 const norm = sub.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
@@ -1930,17 +1944,33 @@ const MOOMOO_KTYPE = {
   '1h': 9, '2h': 14, '3h': 29, '4h': 15, '1D': 2, '1W': 3, '1M': 4,
 };
 
-async function moomooRestGet(pathAndQuery) {
+async function moomooRestGetRaw(pathAndQuery, retries = 3) {
   const token = await moomooOAuth.getValidAccessToken();
   if (!token) throw Object.assign(new Error('Moomoo OAuth not connected'), { status: 401 });
-  const r = await fetch(`https://webapi.moomoo.com${pathAndQuery}`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-    signal: AbortSignal.timeout(15000),
-  });
-  const json = await r.json().catch(() => null);
-  if (!r.ok || !json || (json.ret_code !== undefined && json.ret_code !== 0)) {
-    throw Object.assign(new Error(json?.ret_msg || json?.message || `Moomoo HTTP ${r.status}`), { status: r.status === 401 ? 401 : 502 });
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const r = await fetch(`https://webapi.moomoo.com${pathAndQuery}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(15000),
+    });
+    const json = await r.json().catch(() => null);
+    const rateLimited = r.status === 429 || json?.ret_code === -11;
+    if (rateLimited && attempt < retries) {
+      const retryAfter = Number(r.headers.get('retry-after')) || 1.2;
+      await new Promise((res) => setTimeout(res, Math.min(retryAfter * 1000, 4000)));
+      continue;
+    }
+    if (!r.ok || !json || (json.ret_code !== undefined && json.ret_code !== 0)) {
+      throw Object.assign(new Error(json?.ret_msg || json?.message || `Moomoo HTTP ${r.status}`), {
+        status: r.status === 401 ? 401 : (rateLimited ? 429 : 502),
+        retCode: json?.ret_code,
+      });
+    }
+    return json;
   }
+}
+
+async function moomooRestGet(pathAndQuery) {
+  const json = await moomooRestGetRaw(pathAndQuery);
   return json.data || json;
 }
 
@@ -1954,39 +1984,150 @@ async function moomooSearch(q) {
   }));
 }
 
-async function moomooChart(symbol, tf = '1D', prepost = false) {
-  const code = symbol.includes('.') ? symbol.toUpperCase() : `US.${symbol.toUpperCase()}`;
-  const ktype = MOOMOO_KTYPE[tf] || 2;
-  const ext = prepost && ktype !== 2 && ktype !== 3 && ktype !== 4 ? 1 : 0;
-  const data = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=${ext}`);
-  const list = data.kline_list || [];
-  const bars = list.map((k) => {
+const moomooHistCache = new Map(); // "code|ktype|ext" -> { t, bars, nextTime, pageToken, hasMore, name }
+const MOOMOO_HIST_TTL = 10 * 60 * 1000;
+const MOOMOO_TARGET_BARS = 5000;
+
+function moomooParseBars(list, isDaily, tz, nowOff, volPrec = 0) {
+  const volDiv = volPrec > 0 ? 10 ** volPrec : 1;
+  return (list || []).map((k) => {
     const t = Math.floor(Number(k.time_key) / 1000);
+    const shifted = isDaily ? Math.floor((t + offsetAt(tz, t, nowOff)) / DAY) * DAY : t + offsetAt(tz, t, nowOff);
     return {
-      time: t,
+      time: shifted,
       utcTime: t,
-      open: Number(k.open_price),
-      high: Number(k.high_price),
-      low: Number(k.low_price),
-      close: Number(k.close_price),
-      volume: Number(k.volume || 0),
+      open: Number(k.open_price ?? k.open),
+      high: Number(k.high_price ?? k.high),
+      low: Number(k.low_price ?? k.low),
+      close: Number(k.close_price ?? k.close),
+      volume: Number(k.volume || 0) / volDiv,
     };
   }).filter((b) => Number.isFinite(b.time) && Number.isFinite(b.close));
+}
+
+function moomooMergeBars(older, newer) {
+  const map = new Map();
+  for (const b of older) map.set(b.utcTime, b);
+  for (const b of newer) map.set(b.utcTime, b);
+  return [...map.values()].sort((a, b) => a.time - b.time);
+}
+
+async function moomooFetchHistoryPages({ code, ktype, ext, isDaily, tz, nowOff, startNextTime, startPageToken, targetCount, maxPages = 55 }) {
+  let collected = [];
+  let nextTime = startNextTime || 0;
+  let pageToken = startPageToken || '';
+  let hasMore = true;
+
+  for (let page = 0; page < maxPages && collected.length < targetCount && hasMore; page++) {
+    const qs = new URLSearchParams({ ktype: String(ktype), autype: '1', num: '370', extended_time: String(ext) });
+    if (pageToken) qs.set('page_token', pageToken);
+    else if (nextTime > 0) qs.set('next_time', String(nextTime));
+    else break;
+
+    let json;
+    try {
+      json = await moomooRestGetRaw(`/api/v1.0/quote/${encodeURIComponent(code)}/history-kline?${qs}`);
+    } catch (e) {
+      if (collected.length) break;
+      throw e;
+    }
+
+    const d = json.data || {};
+    const list = d.kline_list || [];
+    if (!list.length) { hasMore = false; break; }
+
+    const parsed = moomooParseBars(list, isDaily, tz, nowOff, Number(d.volume_precision || 0));
+    const prevLen = collected.length;
+    collected = moomooMergeBars(parsed, collected);
+    if (collected.length === prevLen) { hasMore = false; break; }
+
+    hasMore = json.pagination?.has_more !== false;
+    pageToken = json.pagination?.next_page_token || '';
+    const earliestMs = Number(list[0]?.time_key || 0);
+    nextTime = Number(d.next_time || (earliestMs > 0 ? earliestMs - 1000 : 0));
+    if (!pageToken && !nextTime) hasMore = false;
+  }
+
+  return { bars: collected, nextTime, pageToken, hasMore };
+}
+
+async function moomooChart(symbol, tf = '1D', prepost = false, live = false, targetBars = MOOMOO_TARGET_BARS) {
+  const code = symbol.includes('.') ? symbol.toUpperCase() : `US.${symbol.toUpperCase()}`;
+  const ktype = MOOMOO_KTYPE[tf] || 2;
+  const isDaily = ktype === 2 || ktype === 3 || ktype === 4;
+  const ext = prepost && !isDaily ? 1 : 0;
+  const tz = code.startsWith('HK.') ? 'Asia/Hong_Kong' : 'America/New_York';
+  const nowOff = offsetAt(tz, Math.floor(Date.now() / 1000), code.startsWith('HK.') ? 28800 : -18000);
+
+  const curData = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=${ext}`);
+  const curList = curData.kline_list || [];
+  let bars = moomooParseBars(curList, isDaily, tz, nowOff, Number(curData.volume_precision || 0));
+  const name = curList[0]?.name || code;
+
+  if (!live && bars.length > 0 && bars.length < targetBars) {
+    const cacheKey = `${code}|${ktype}|${ext}`;
+    const cached = moomooHistCache.get(cacheKey);
+    if (cached && Date.now() - cached.t < MOOMOO_HIST_TTL && (cached.bars.length >= targetBars || !cached.hasMore)) {
+      bars = moomooMergeBars(cached.bars, bars);
+    } else {
+      let base = cached && Date.now() - cached.t < MOOMOO_HIST_TTL ? moomooMergeBars(cached.bars, bars) : bars;
+      const need = targetBars - base.length;
+      if (need > 0 && (!cached || cached.hasMore)) {
+        const earliestUtc = base[0]?.utcTime || 0;
+        const startNext = (cached && Date.now() - cached.t < MOOMOO_HIST_TTL && cached.nextTime)
+          ? cached.nextTime
+          : (earliestUtc > 0 ? earliestUtc * 1000 - 1000 : 0);
+        const startTok = (cached && Date.now() - cached.t < MOOMOO_HIST_TTL) ? cached.pageToken : '';
+        const hist = await moomooFetchHistoryPages({
+          code, ktype, ext, isDaily, tz, nowOff,
+          startNextTime: startNext,
+          startPageToken: startTok,
+          targetCount: need,
+          maxPages: Math.ceil(need / 300) + 5,
+        }).catch(() => ({ bars: [], nextTime: 0, pageToken: '', hasMore: false }));
+        base = moomooMergeBars(hist.bars, base);
+        if (moomooHistCache.size > 60) moomooHistCache.clear();
+        moomooHistCache.set(cacheKey, { t: Date.now(), bars: base, nextTime: hist.nextTime, pageToken: hist.pageToken, hasMore: hist.hasMore, name });
+      }
+      bars = base;
+    }
+  }
+
   const last = bars[bars.length - 1];
-  const first = list[0] || {};
   return {
     meta: {
       symbol: code,
-      name: first.name || code,
+      name,
       currency: code.startsWith('HK.') ? 'HKD' : 'USD',
       exchange: code.split('.')[0] || 'US',
       type: 'EQUITY',
       precision: 2,
       price: last?.close ?? null,
-      tzOffset: 0,
+      tzOffset: isDaily ? 0 : nowOff,
       sessionOpen: null,
     },
     bars,
+  };
+}
+
+async function moomooOlder(symbol, tf = '1D', prepost = false, beforeChartSec, count = 1500) {
+  const code = symbol.includes('.') ? symbol.toUpperCase() : `US.${symbol.toUpperCase()}`;
+  const ktype = MOOMOO_KTYPE[tf] || 2;
+  const isDaily = ktype === 2 || ktype === 3 || ktype === 4;
+  const ext = prepost && !isDaily ? 1 : 0;
+  const tz = code.startsWith('HK.') ? 'Asia/Hong_Kong' : 'America/New_York';
+  const nowOff = offsetAt(tz, Math.floor(Date.now() / 1000), code.startsWith('HK.') ? 28800 : -18000);
+  const beforeUtc = isDaily ? beforeChartSec : beforeChartSec - offsetAt(tz, beforeChartSec - nowOff, nowOff);
+  const hist = await moomooFetchHistoryPages({
+    code, ktype, ext, isDaily, tz, nowOff,
+    startNextTime: Math.floor(beforeUtc) * 1000 - 1000,
+    startPageToken: '',
+    targetCount: Math.min(Math.max(count, 370), 5000),
+    maxPages: Math.ceil(Math.min(Math.max(count, 370), 5000) / 300) + 2,
+  });
+  return {
+    bars: hist.bars.filter((b) => b.time < beforeChartSec),
+    done: !hist.hasMore,
   };
 }
 
@@ -2156,7 +2297,13 @@ async function handleApi(url, req, res) {
   if (url.pathname === '/api/moomoo-oauth/chart') {
     const symbol = p.get('symbol');
     if (!symbol) return sendJson(res, 400, { error: 'symbol required' });
-    return sendJson(res, 200, await moomooChart(symbol, p.get('tf') || '1D', p.get('prepost') === '1'));
+    return sendJson(res, 200, await moomooChart(symbol, p.get('tf') || '1D', p.get('prepost') === '1', p.get('live') === '1'));
+  }
+  if (url.pathname === '/api/moomoo-oauth/older') {
+    const symbol = p.get('symbol');
+    const before = Number(p.get('before'));
+    if (!symbol || !Number.isFinite(before)) return sendJson(res, 400, { error: 'symbol and before required' });
+    return sendJson(res, 200, await moomooOlder(symbol, p.get('tf') || '1D', p.get('prepost') === '1', before, Number(p.get('count')) || 1500));
   }
   if (url.pathname === '/api/moomoo-oauth/stream') {
     return handleMoomooStream(url, req, res);
@@ -2222,7 +2369,7 @@ async function handleApi(url, req, res) {
     }
     if (url.pathname === '/api/yahoo/chart') {
     const symbol = p.get('symbol');
-    if (symbol && symbol.startsWith('MOOMOO:')) return sendJson(res, 200, await moomooChart(symbol.slice(7), p.get('tf') || '1D', p.get('prepost') === '1'));
+    if (symbol && symbol.startsWith('MOOMOO:')) return sendJson(res, 200, await moomooChart(symbol.slice(7), p.get('tf') || '1D', p.get('prepost') === '1', p.get('live') === '1'));
       if (!symbol) return sendJson(res, 400, { error: 'symbol required' });
       return sendJson(res, 200, await yahooChart(symbol, p.get('tf') || '1D', p.get('live') === '1', p.get('prepost') === '1'));
     }

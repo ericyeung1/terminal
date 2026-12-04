@@ -96,6 +96,7 @@
     <button id="redo-btn" class="tb-btn icon history-btn" type="button" title="Redo drawing" aria-label="Redo drawing" data-i18n-title="app.hdr.redo" data-i18n-aria-label="app.hdr.redo" disabled>
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m15 5 5 5-5 5M20 10h-9a7 7 0 0 0-7 7v2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
+    <button id="goto-btn" class="tb-btn" type="button" title="Go to Date / Time">Go to</button>
     <button id="ext-btn" class="tb-btn" title="Extended hours: pre-market and after-hours trades move intraday stock candles (overnight trades show as a price line)" data-i18n-title="app.hdr.extTip" data-i18n="app.hdr.ext" hidden>Ext</button>
     <button id="log-btn" class="tb-btn" title="Logarithmic price scale" data-i18n-title="app.hdr.logTip" data-i18n="app.hdr.log">Log</button>
     <button id="settings-btn" class="tb-btn icon" title="Data sources, language &amp; settings" aria-label="Data sources, language &amp; settings" data-i18n-title="app.hdr.settings" data-i18n-aria-label="app.hdr.settings">
@@ -341,6 +342,7 @@
     </div>
   </div>
   <div id="dl-pop" class="popover dl-pop" hidden></div>
+  <div id="goto-pop" class="popover goto-top-pop" hidden style="padding:8px 10px;display:flex;align-items:center;gap:6px;"><input id="goto-input" class="goto-input" type="datetime-local" aria-label="Go to date and time"><button type="button" id="goto-go" class="btn-primary" style="padding:4px 10px;font-size:12px;">Go</button></div>
 
   <div id="search-modal" class="modal" hidden>
     <div class="modal-card search-card" role="dialog" aria-label="Symbol search" data-i18n-aria-label="app.search.title">

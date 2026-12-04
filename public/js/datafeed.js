@@ -617,7 +617,9 @@ class YahooFeed {
     this.tzOffset = res.meta?.tzOffset || 0;
     this.sessionOpen = Number.isFinite(res.meta?.sessionOpen) ? res.meta.sessionOpen : null;
     // Intraday charts can go further back with downloaded history (kept Yahoo bars, or Alpaca's).
-    if (this.server && !this.tf.daily && await historyReady()) {
+    if (this.server && this.ticker.startsWith('MOOMOO:')) {
+      this.canLoadMore = true;
+    } else if (this.server && !this.tf.daily && await historyReady()) {
       this.history = true;
       this.canLoadMore = true;
       prefetchHistory(`YAHOO:${this.ticker}`, this.tf.id, this.ext);
@@ -649,6 +651,14 @@ class YahooFeed {
 
   async loadOlder(firstTime, { from = null } = {}) {
     this.pendingAsk = null;
+    if (this.server && this.ticker.startsWith('MOOMOO:')) {
+      if (!this.canLoadMore) return [];
+      const p = new URLSearchParams({ symbol: this.ticker.slice(7), tf: this.tf.id, before: String(firstTime), count: '1500' });
+      if (this.ext) p.set('prepost', '1');
+      const r = await getJson(apiUrl(`api/moomoo-oauth/older?${p}`));
+      if (r.done || !(r.bars || []).length) this.canLoadMore = false;
+      return (r.bars || []).filter((b) => b.time < firstTime);
+    }
     if (this.server) {
       if (!this.history || !this.canLoadMore) return [];
       const r = await yahooOlder(`YAHOO:${this.ticker}`, this.tf.id, firstTime, { prepost: this.ext, from });
@@ -669,26 +679,29 @@ class YahooFeed {
       clearTimeout(this.quietTimer);
       this.quietTimer = setTimeout(() => { streaming = false; if (!this.closed) status('polling'); }, ms);
     };
-    this.unsub = yahooLive.subscribe(this.ticker, (t) => {
+    const cleanTicker = this.ticker.startsWith('MOOMOO:') ? this.ticker.replace(/^MOOMOO:/i, '').replace(/^US\./i, '') : null;
+    const onLiveTick = (t) => {
       if (this.closed) return;
       if (!streaming) { streaming = true; status('live'); }
       quiet();
-      // Candles: the regular session, plus pre-market and after-hours when extended hours are on
-      // (both have full history). Overnight trades have no candle history in any free source, so
-      // they're shown as a price line instead of candles that wouldn't connect to the history.
+      const rawSym = cleanTicker || this.ticker;
+      const isUsEq = !/[=^]|-USD$/i.test(rawSym);
+      if (isUsEq && t.m === REGULAR_SESSION && !_isUsRthNow()) return;
+      const isExtTick = t.m !== REGULAR_SESSION;
       const candle = t.m === REGULAR_SESSION || (this.ext && (t.m === PRE_MARKET || t.m === AFTER_HOURS));
-      if (!candle) {
-        extended?.({ price: t.p, session: t.m, time: t.t });
-        return;
-      }
-      extended?.(null);
+      if (isExtTick) extended?.({ price: t.p, session: t.m, time: t.t });
+      else extended?.(null);
+      if (!candle) return;
       let volume = 0;
       if (t.v != null) {
         if (this.dayVolume != null && t.v >= this.dayVolume) volume = t.v - this.dayVolume;
         this.dayVolume = t.v;
       }
       tick({ time: Math.floor(t.t / 1000) + this.tzOffset, utcTime: Math.floor(t.t / 1000), price: t.p, volume });
-    });
+    };
+    const u1 = yahooLive.subscribe(this.ticker, onLiveTick);
+    const u2 = cleanTicker ? yahooLive.subscribe(cleanTicker, onLiveTick) : null;
+    this.unsub = () => { u1?.(); u2?.(); };
 
     // Re-sync with official bars now and then. On a static site this spends the visitor's
     // Twelve Data credits, so it's rare and only while the market is trading.
@@ -1047,7 +1060,7 @@ export class QuoteStream {
     tickers.forEach((t, idx) => {
       const timer = setTimeout(() => {
         if (gen !== this.gen) return;
-        fetch('/api/moomoo-oauth/chart?symbol=' + encodeURIComponent(t) + '&tf=1D')
+        fetch('/api/moomoo-oauth/chart?symbol=' + encodeURIComponent(t) + '&tf=1D&live=1')
           .then((r) => (r.ok ? r.json() : null))
           .then((d) => {
             if (gen !== this.gen || !d) return;

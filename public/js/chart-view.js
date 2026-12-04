@@ -14,7 +14,7 @@ function _emitReplayClock(replay) {
 
 import * as LWC from '../vendor/lightweight-charts.mjs';
 window.__LWC = LWC;
-import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName } from './datafeed.js';
+import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName, extendedHours } from './datafeed.js';
 import { tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
 import { DrawingLayer, DRAW_COLORS, SYMBOL_SIZE, TOOLS, isSymbol } from './drawings.js';
@@ -326,6 +326,71 @@ export const settingsOpen = () => !!settings.el && !settings.el.hidden;
 
 // ---------------------------------------------------------------------------
 
+class SessionShading {
+  constructor(view) {
+    this.view = view;
+    this.chart = null;
+    this._paneView = {
+      zOrder: () => 'bottom',
+      renderer: () => ({
+        draw: (target) => this.draw(target),
+      }),
+    };
+  }
+  attached({ chart }) { this.chart = chart; }
+  detached() { this.chart = null; }
+  paneViews() { return [this._paneView]; }
+  draw(target) {
+    const v = this.view;
+    if (!this.chart || !v || v.isCrypto || v.tf?.daily || !extendedHours.on || !v.bars?.length) return;
+    const ts = this.chart.timeScale();
+    const range = ts.getVisibleLogicalRange();
+    if (!range) return;
+    const bars = v.bars;
+    const i0 = Math.max(0, Math.floor(range.from) - 1);
+    const i1 = Math.min(bars.length - 1, Math.ceil(range.to) + 1);
+    if (i1 < i0) return;
+
+    const COLORS = {
+      pre: 'rgba(255, 152, 0, 0.04)',
+      post: 'rgba(41, 98, 255, 0.05)',
+      overnight: 'rgba(156, 39, 176, 0.05)',
+    };
+    const sessOf = (t) => {
+      const mins = Math.floor((((t % 86400) + 86400) % 86400) / 60);
+      if (mins >= 570 && mins < 960) return null;
+      if (mins >= 240 && mins < 570) return 'pre';
+      if (mins >= 960 && mins < 1200) return 'post';
+      return 'overnight';
+    };
+
+    const barSpacing = ts.options().barSpacing || 8;
+    const half = barSpacing / 2;
+
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      const h = mediaSize.height;
+      let runSess = null, runStart = -1;
+      const flush = (endIdx) => {
+        if (!runSess) return;
+        const x1 = ts.logicalToCoordinate(runStart);
+        const x2 = ts.logicalToCoordinate(endIdx);
+        if (x1 == null || x2 == null) return;
+        ctx.fillStyle = COLORS[runSess];
+        ctx.fillRect(x1 - half, 0, (x2 - x1) + barSpacing, h);
+      };
+      for (let i = i0; i <= i1; i++) {
+        const s = sessOf(bars[i].time);
+        if (s !== runSess) {
+          flush(i - 1);
+          runSess = s;
+          runStart = i;
+        }
+      }
+      flush(i1);
+    });
+  }
+}
+
 export class ChartView {
   /**
    * hooks: onActivate, onChange, onStatus, onUpdate, onCrosshair, onToolChange, onMaximize,
@@ -408,6 +473,12 @@ export class ChartView {
         <button data-cell="pop" title="${t('chart.popout')}" aria-label="${t('chart.popout')}">${ICON_POP}</button>
       </div>
       <button class="to-latest" hidden title="${t('chart.toLatest')}" aria-label="${t('chart.toLatest')}">${ICON_TO_LATEST}</button>
+      <button type="button" class="ext-toggle" data-action="extended" title="Extended Trading Hours (Pre/Post)" hidden>EXT</button>
+      <button type="button" class="goto-btn" data-action="goto" title="Go to Date / Time" hidden>Go to</button>
+      <div class="goto-pop" hidden>
+        <input class="goto-input" type="datetime-local" aria-label="Go to date and time">
+        <button type="button" class="tb-btn goto-go">Go</button>
+      </div>
       <div class="overlay loading" hidden><div class="spinner"></div></div>
       <div class="overlay error" hidden></div>`;
     host.append(this.el);
@@ -433,7 +504,7 @@ export class ChartView {
     this.live = new Map();      // indicator id -> entry
     this.compareEntries = new Map();
     this.alertList = [];
-    this.alertLines = []; this.extLine = null;
+    this.alertLines = []; this.extLine = null; this.rthCloseLine = null;
     this.constCache = new Map();
     this.rebuilding = false;
     this.status = 'connecting';
@@ -459,6 +530,7 @@ export class ChartView {
       styleFor: (tool) => templates.defaultStyle(tool),
     });
     this.countdown = new Countdown(this, { up: CANDLES.up, down: CANDLES.down });
+    this.sessionShading = new SessionShading(this);
 
     VIEWS.add(this);
     this.bindEvents();
@@ -652,6 +724,17 @@ export class ChartView {
       if (real || !param.point) this.hooks.onCrosshair?.(this, param);
     });
 
+    this.q('.ext-toggle')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleExtendedHours(); });
+    this.q('.goto-btn')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleGoToDate(); });
+    const gotoPop = this.q('.goto-pop');
+    const gotoInput = this.q('.goto-input');
+    this.q('.goto-go')?.addEventListener('click', (e) => { e.stopPropagation(); this.jumpToDate(gotoInput.value); });
+    gotoInput?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') this.jumpToDate(gotoInput.value);
+      if (e.key === 'Escape') gotoPop.hidden = true;
+    });
+    gotoPop?.addEventListener('pointerdown', (e) => e.stopPropagation());
     const toLatest = this.q('.to-latest');
     toLatest.addEventListener('click', () => { this.chart.timeScale().scrollToRealTime(); toLatest.hidden = true; });
     this.chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
@@ -878,7 +961,7 @@ export class ChartView {
   }
 
   createMainSeries() {
-    const common = { priceFormat: this.priceFormat(), autoscaleInfoProvider: this.autoscaleWithExt };
+    const common = { priceFormat: this.priceFormat(), autoscaleInfoProvider: this.autoscaleWithExt, priceLineVisible: this.isCrypto };
     const { up, down, wickUp, wickDown, line: lineColor } = CANDLES;
     const candle = { upColor: up, downColor: down, borderVisible: false, wickUpColor: wickUp, wickDownColor: wickDown };
     const line = { ...common, color: lineColor, lineWidth: 2 };
@@ -908,6 +991,7 @@ export class ChartView {
     }
     this.main.attachPrimitive(this.drawings);
     this.main.attachPrimitive(this.countdown);
+    this.main.attachPrimitive(this.sessionShading);
     c.panes()[0]?.setPreserveEmptyPane(true);
     this.applyScaleMode();
     this.applyAlertLines();
@@ -1334,7 +1418,8 @@ export class ChartView {
       if (this.main) {
         this.main.detachPrimitive(this.drawings);
         this.main.detachPrimitive(this.countdown);
-        this.alertLines = []; this.extLine = null;
+        this.main.detachPrimitive(this.sessionShading);
+        this.alertLines = []; this.extLine = null; this.rthCloseLine = null;
         try { this.chart.removeSeries(this.main); } catch { /* gone */ }
         this.main = null;
       }
@@ -1491,6 +1576,66 @@ export class ChartView {
   }
 
   /** Latest pre-market / after-hours / overnight trade of a stock, or null during the regular session. */
+  toggleExtendedHours() {
+    extendedHours.on = !extendedHours.on;
+    for (const v of VIEWS) {
+      v.syncExtButton();
+      if (!v.isCrypto) {
+        v.load();
+      }
+    }
+  }
+
+  syncExtButton() {
+    const btn = this.q('.ext-toggle');
+    if (!btn) return;
+    btn.hidden = true;
+    const on = extendedHours.on;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = on ? 'Extended Hours: ON (click for RTH only)' : 'Extended Hours: OFF (click for Pre/Post)';
+    const rightW = this.chart?.priceScale?.('right')?.width?.() || 60;
+    btn.style.right = `${rightW + 8}px`;
+    const gbtn = this.q('.goto-btn');
+    if (gbtn) gbtn.style.right = `${rightW + (this.isCrypto ? 8 : 52)}px`;
+    const gpop = this.q('.goto-pop');
+    if (gpop) gpop.style.right = `${rightW + 8}px`;
+  }
+
+  toggleGoToDate() {
+    if (window.__openGoToDate) { window.__openGoToDate(); return; }
+    const pop = this.q('.goto-pop');
+    const input = this.q('.goto-input');
+    if (!pop || !input) return;
+    if (!pop.hidden) { pop.hidden = true; return; }
+    if (this.bars.length) {
+      const r = this.chart.timeScale().getVisibleLogicalRange();
+      const mid = r ? Math.max(0, Math.min(this.bars.length - 1, Math.round((r.from + r.to) / 2))) : this.bars.length - 1;
+      input.value = new Date(this.bars[mid].time * 1000).toISOString().slice(0, 16);
+    }
+    pop.hidden = false;
+    input.focus();
+  }
+
+  async jumpToDate(value) {
+    const pop = this.q('.goto-pop');
+    if (pop) pop.hidden = true;
+    const target = value ? Date.parse(`${value}:00Z`) / 1000 : NaN;
+    if (!Number.isFinite(target) || !this.bars.length) return;
+    const gen = this.loadGen;
+    const from = target - 200 * this.tf.sec;
+    for (let k = 0; k < 20 && this.feed?.canLoadMore && this.bars[0].time > target; k++) {
+      const added = await this.loadOlder({ from });
+      if (gen !== this.loadGen || this.destroyed || !added) break;
+    }
+    if (gen !== this.loadGen || this.destroyed || !this.bars.length) return;
+    let i = this.indexAtOrBefore(target);
+    if (i < 0) i = 0;
+    const range = this.chart.timeScale().getVisibleLogicalRange();
+    const width = range ? Math.max(30, range.to - range.from) : 150;
+    this.chart.timeScale().setVisibleLogicalRange({ from: i - width * 0.5, to: i + width * 0.5 });
+  }
+
   setExtended(x) {
     if (x && this.replay) return;
     if (!x && !this.ext) return;
@@ -1503,8 +1648,9 @@ export class ChartView {
 
   applyExtLine() {
     if (!this.main) return;
-    const opts = this.ext && {
-      price: this.ext.price, color: CANDLES.accent, lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
+    const showExt = !!this.ext;
+    const opts = showExt && {
+      price: this.ext.price, color: '#E5484D', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
       axisLabelVisible: true, title: t(`chart.ext.${this.ext.label.toLowerCase()}Short`),
     };
     if (this.extLine && opts) this.extLine.applyOptions(opts);
@@ -1512,7 +1658,16 @@ export class ChartView {
       if (this.extLine) { try { this.main.removePriceLine(this.extLine); } catch { /* gone */ } this.extLine = null; }
       if (opts) this.extLine = this.main.createPriceLine(opts);
     }
-    // Re-run autoscale so the line is never off-screen (see autoscaleWithExt).
+    const rthClose = Number.isFinite(this.meta?.price) ? this.meta.price : null;
+    const closeOpts = (!this.isCrypto && !this.replay && rthClose != null) && {
+      price: rthClose, color: '#26A69A', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
+      axisLabelVisible: true, title: 'Close',
+    };
+    if (this.rthCloseLine && closeOpts) this.rthCloseLine.applyOptions(closeOpts);
+    else {
+      if (this.rthCloseLine) { try { this.main.removePriceLine(this.rthCloseLine); } catch { /* gone */ } this.rthCloseLine = null; }
+      if (closeOpts) this.rthCloseLine = this.main.createPriceLine(closeOpts);
+    }
     this.main.applyOptions({ autoscaleInfoProvider: this.autoscaleWithExt });
   }
 
@@ -1737,7 +1892,11 @@ export class ChartView {
             .then((r) => (r.ok ? r.json() : []))
             .then((rows) => {
               const q = Array.isArray(rows) ? rows[0] : null;
-              if (q && Number.isFinite(q.extPrice) && this.feed === f && !this.replay) {
+              if (q && Number.isFinite(q.price) && this.feed === f && !this.replay) {
+            this.meta.price = q.price;
+            this.applyExtLine();
+          }
+          if (q && Number.isFinite(q.extPrice) && this.feed === f && !this.replay) {
                 const hr = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hour12: false }).format(new Date()));
                 const session = hr < 12 ? 0 : 2;
                 this.setExtended({ price: q.extPrice, session, time: Math.floor(Date.now() / 1000) });
@@ -1939,6 +2098,7 @@ export class ChartView {
     this.applyPaperMarkers();
     this.updateQuickTrade();
     this.updateToLatest();
+    this.syncExtButton();
   }
 
   /**
@@ -2949,6 +3109,7 @@ export class ChartView {
     const inReplay = !!this.replay;
 
     const items = [
+      { label: 'Go to Date...', action: () => { this.toggleGoToDate(); } },
       { label: 'Reset Chart View', action: () => {
         try {
           this.chart?.timeScale?.().fitContent();
@@ -2976,10 +3137,8 @@ export class ChartView {
         }
       }},
       { sep: true },
-      { label: 'Toggle Extended Hours', action: () => {
-        try {
-          document.querySelector('[data-action="extended"], #btn-ext, #ext-toggle')?.click();
-        } catch {}
+      { label: extendedHours.on ? '✓ Extended Hours (EXT)' : 'Extended Hours (EXT)', action: () => {
+        this.toggleExtendedHours();
       }},
       { label: 'Remove All Drawings', danger: true, action: () => {
         try {

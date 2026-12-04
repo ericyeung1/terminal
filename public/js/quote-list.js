@@ -197,6 +197,17 @@ export class QuoteList {
       if (e.target.closest('.wl-del')) { this.opts.onRemove?.(row.dataset.sym); return; }
       if (e.target.closest('.wl-star')) { this.opts.onStar?.(row.dataset.sym); this.refreshStars(); return; }
       this.opts.onSelect(row.dataset.sym);
+      if (window.innerWidth <= 900 && document.body.classList.contains('wl-open')) {
+        document.body.classList.remove('wl-open');
+        document.getElementById('wl-btn')?.classList.remove('on');
+        window.__wlMobNavSync?.();
+        window.dispatchEvent(new Event('resize'));
+      }
+      if (window.innerWidth <= 900 && document.body.classList.contains('wl-open')) {
+        document.body.classList.remove('wl-open');
+        document.getElementById('wl-btn')?.classList.remove('on');
+        window.dispatchEvent(new Event('resize'));
+      }
     });
     el.addEventListener('dblclick', (e) => {
       const name = e.target.closest('.wl-sec-name');
@@ -486,5 +497,59 @@ export class QuoteList {
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', onUp);
     handle.addEventListener('pointercancel', onUp);
+  });
+})();
+
+// Mobile bottom navigation & Watchlist landing page
+(() => {
+  if (typeof document === 'undefined' || document.querySelector('.mob-nav')) return;
+  const nav = document.createElement('nav');
+  nav.className = 'mob-nav';
+  nav.setAttribute('aria-label', 'Mobile navigation');
+  nav.innerHTML = `
+    <button type="button" data-mob="wl" class="on">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16l-7-4-7 4V4z"/></svg>
+      <span>Watchlist</span>
+    </button>
+    <button type="button" data-mob="chart">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18V6m0 12h16M7 14l4-4 3 3 5-6"/></svg>
+      <span>Chart</span>
+    </button>
+    <button type="button" data-mob="search">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <span>Search</span>
+    </button>
+  `;
+  document.body.appendChild(nav);
+
+  const sync = () => {
+    const wlOpen = document.body.classList.contains('wl-open');
+    nav.querySelector('[data-mob="wl"]')?.classList.toggle('on', wlOpen);
+    nav.querySelector('[data-mob="chart"]')?.classList.toggle('on', !wlOpen);
+  };
+  window.__wlMobNavSync = sync;
+
+  if (window.innerWidth <= 640) {
+    document.body.classList.add('wl-open');
+    document.getElementById('wl-btn')?.classList.add('on');
+  }
+  sync();
+
+  nav.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-mob]');
+    if (!btn) return;
+    const mode = btn.dataset.mob;
+    if (mode === 'wl') {
+      document.body.classList.add('wl-open');
+      document.getElementById('wl-btn')?.classList.add('on');
+      sync();
+    } else if (mode === 'chart') {
+      document.body.classList.remove('wl-open');
+      document.getElementById('wl-btn')?.classList.remove('on');
+      sync();
+      window.dispatchEvent(new Event('resize'));
+    } else if (mode === 'search') {
+      document.getElementById('symbol-btn')?.click();
+    }
   });
 })();

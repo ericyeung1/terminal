@@ -477,13 +477,35 @@ $('#chart-type').innerHTML = CHART_TYPES.map(([k, label]) => `<option value="${k
 
 $('#ext-btn').addEventListener('click', () => {
   extendedHours.on = !extendedHours.on;
-  // Reload intraday stock charts with (or without) pre/post-market bars.
   for (const v of views) {
-    if (v.source === 'YAHOO' && !tfById(v.state.tf).daily) v.load();
+    if (!v.isCrypto) v.load();
   }
   multiReplay?.onExtendedHoursChanged();
   syncHeader();
   toast(extendedHours.on ? t('app.ext.on') : t('app.ext.off'));
+});
+
+const gotoBtn = $('#goto-btn');
+const gotoPop = $('#goto-pop');
+const gotoInput = $('#goto-input');
+function openTopGoTo() {
+  if (!gotoPop || !gotoInput || !activeView) return;
+  if (!gotoPop.hidden) { gotoPop.hidden = true; return; }
+  if (activeView.bars?.length) {
+    const r = activeView.chart?.timeScale?.().getVisibleLogicalRange?.();
+    const mid = r ? Math.max(0, Math.min(activeView.bars.length - 1, Math.round((r.from + r.to) / 2))) : activeView.bars.length - 1;
+    gotoInput.value = new Date(activeView.bars[mid].time * 1000).toISOString().slice(0, 16);
+  }
+  openMenu(gotoPop, gotoBtn.classList.contains('ovf') ? moreBtn : gotoBtn);
+  gotoInput.focus();
+}
+window.__openGoToDate = openTopGoTo;
+gotoBtn?.addEventListener('click', openTopGoTo);
+$('#goto-go')?.addEventListener('click', () => { gotoPop.hidden = true; activeView?.jumpToDate?.(gotoInput.value); });
+gotoInput?.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') { gotoPop.hidden = true; activeView?.jumpToDate?.(gotoInput.value); }
+  if (e.key === 'Escape') gotoPop.hidden = true;
 });
 
 /**
@@ -494,7 +516,7 @@ const topbar = $('.topbar');
 const HEADER_STEPS = ['hdr-1', 'hdr-2', 'hdr-3', 'hdr-4', 'hdr-5', 'hdr-6'];
 // If icons alone still don't fit, these move into the "⋯" menu, right-most first. The symbol,
 // timeframes and chart type always stay on the bar.
-const OVERFLOW = ['fg-btn', 'wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'log-btn', 'ext-btn',
+const OVERFLOW = ['fg-btn', 'wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'log-btn', 'ext-btn', 'goto-btn',
   'redo-btn', 'undo-btn',
   'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'st-btn', 'op-btn', 'nw-btn', 'hm-btn', 'sc-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
 const moreBtn = $('#more-btn');
@@ -578,8 +600,7 @@ function syncHeader() {
   $('#symbol-ticker').textContent = v.ticker;
   tfBar.sync(v.state.tf); // highlights it, adding a button if it isn't a favourite
   // Extended hours only matter for stocks on intraday timeframes.
-  const intraday = !tfById(v.state.tf).daily;
-  $('#ext-btn').hidden = !(v.source === 'YAHOO' && intraday);
+  $('#ext-btn').hidden = v.isCrypto;
   $('#ext-btn').classList.toggle('on', extendedHours.on);
   $('#chart-type').value = v.state.chartType;
   queueMicrotask(fitHeader);
@@ -980,7 +1001,7 @@ layoutMenu.addEventListener('change', (e) => {
 });
 
 document.addEventListener('mousedown', (e) => {
-  for (const [menu, owner] of [[layoutMenu, '#layout-btn'], [toolMenu, '[data-more]'], [moreMenu, '#more-btn']]) {
+  for (const [menu, owner] of [[layoutMenu, '#layout-btn'], [toolMenu, '[data-more]'], [moreMenu, '#more-btn'], [gotoPop, '#goto-btn']]) {
     if (!menu.hidden && !menu.contains(e.target) && !e.target.closest(owner)) menu.hidden = true;
   }
 });
