@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { MoomooOAuth } from './moomoo-oauth.mjs';
-// OPTIONAL Wickline server. The app in public/ is a static site that runs anywhere without it.
+// OPTIONAL Tapestry server. The app in public/ is a static site that runs anywhere without it.
 // Running this adds keyless stock data: it relays Yahoo Finance (which blocks direct browser
 // requests from other sites), the live Yahoo price stream, Yahoo screeners and live Nasdaq lists.
 // The app detects it automatically (GET /api/health).
@@ -465,7 +465,7 @@ async function testAlpaca({ keyId, secret }) {
 }
 
 /**
- * History requests come only from Wickline's own page: they carry X-Wickline (which a page on another
+ * History requests come only from Tapestry's own page: they carry X-Tapestry (which a page on another
  * site can't send without a preflight this server refuses), any Origin is this server's, and the Host
  * is an address or localhost, never a name (a DNS-rebinding page can't pretend to be this server).
  */
@@ -489,7 +489,7 @@ function readJson(req, limit = 16384) {
   });
 }
 
-/** Like sendJson, without the open CORS header: only Wickline's own page reads these. */
+/** Like sendJson, without the open CORS header: only Tapestry's own page reads these. */
 function sendPrivate(res, status, body) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
@@ -2062,6 +2062,16 @@ async function moomooChart(symbol, tf = '1D', prepost = false, live = false, tar
   const curData = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=${ext}`);
   const curList = curData.kline_list || [];
   let bars = moomooParseBars(curList, isDaily, tz, nowOff, Number(curData.volume_precision || 0));
+  /* moomoo-overnight-kline */
+if (ext === 1 && code.startsWith('US.')) {
+    try {
+      const on = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=2`);
+      const onBars = moomooParseBars(on.kline_list || [], isDaily, tz, nowOff, Number(on.volume_precision || 0));
+      if (onBars.length) bars = moomooMergeBars(bars, onBars);
+    } catch (e) {
+      console.error("[Moomoo] overnight cur-kline failed:", e.message, e.retCode ?? "");
+    }
+  }
   const name = curList[0]?.name || code;
 
   if (!live && bars.length > 0 && bars.length < targetBars) {
@@ -2170,7 +2180,7 @@ function handleStream(url, req, res) {
 // HTTP
 // ---------------------------------------------------------------------------
 
-// The API carries public market data only, so any site may use it (e.g. a static Wickline
+// The API carries public market data only, so any site may use it (e.g. a static Tapestry
 // on GitHub Pages pointed at this server in its settings).
 const CORS = { 'Access-Control-Allow-Origin': '*' };
 
@@ -2511,5 +2521,5 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     console.log(`Connecting through the proxy ${proxy.url.replace(/\/\/[^@/]*@/, '//')}`);
   }
   const { port } = await startServer({ dataDir: process.env.WICKLINE_DATA_DIR || path.join(os.homedir(), '.wickline') });
-  console.log(`Wickline running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${port}`);
+  console.log(`Tapestry running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${port}`);
 }
