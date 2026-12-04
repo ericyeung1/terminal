@@ -16,7 +16,7 @@
   - Subscribes to `yahooLive` for instant WebSocket ticks and ignores out-of-RTH `REGULAR_SESSION` (`t.m === 1`) heartbeat ticks.
   - Polls `/api/yahoo/quotes` every **10 seconds** so quieter after-hours stocks (`LITE`, `CRWD`, `SMMT`, etc.) stay fresh.
 - **Moomoo Rows (`startMoomoo`):**
-  - `moomooOAuthStreamer` pushes regular-session prices (`m: 1`) after hours without extended-hours ticks or daily volume.
+  - `moomooOAuthStreamer` pushes regular-session prices (`m: 1`) plus pre/after/overnight ticks (`m: 0/2/3`) from the Moomoo QUOTE push; daily volume still comes from the Yahoo poll.
   - `startMoomoo()` enriches each Moomoo US ticker with:
     1. `yahooLive` subscriptions for instant pre/post-market `Ext` & `Ext%` ticks.
     2. A **10-second** batch poll of `/api/yahoo/quotes` (`pollMoomooExt`) for `extPrice`, `extChange`, and `volume`.
@@ -25,10 +25,28 @@
 ## Chart Extended-Hours Behavior (`public/js/chart-view.js`, `public/js/datafeed.js`, `server.mjs`)
 - **TradingView-Style `EXT` Toggle:**
   - Bottom-right `.ext-toggle` pill on non-crypto charts (and right-click menu item `Extended Hours (EXT)`) toggles `extendedHours.on` (persisted in `localStorage`).
-  - Controls intraday extended-hours **candles** (`prepost=1` on Yahoo, `extended_time=1` on Moomoo, covering 04:00–20:00 ET).
+  - Controls intraday extended-hours **candles** (`prepost=1` on Yahoo, `extended_time=1` plus a merged `extended_time=2` call for overnight on Moomoo, covering 04:00–20:00 ET).
 - **Price Lines (`applyExtLine()`):**
   - **Green dashed `Close` line (`#26A69A`):** Always shown on non-crypto charts at the regular-market close price (`meta.price`, seeded from `/api/yahoo/quotes`).
   - **Red dashed `Pre` / `Post` line (`#E5484D`):** Always shown outside RTH at `ext.price` along with the legend readout, even when `EXT` candles are toggled off.
 - **Live Chart Streaming & Timezones:**
   - `YahooFeed.subscribe()` ignores out-of-RTH `REGULAR_SESSION` (`t.m === 1`) heartbeats for US equities, keeps updating `setExtended()` on all non-RTH ticks (even while building intraday extended-hours candles), and subscribes Moomoo charts to their clean ticker on `yahooLive`.
   - `moomooChart()` in `server.mjs` shifts intraday bar timestamps to exchange local time (`America/New_York` for US, `Asia/Hong_Kong` for HK) and sets `meta.tzOffset` so Moomoo timestamps align with Yahoo and TradingView.
+
+## Moomoo Overnight & Extended Sessions
+- **Overnight window:** 20:00-04:00 ET (Blue Ocean ATS), Sunday-Thursday. Needs US overnight quote permission on the Moomoo account; without it `overnight` data is missing or the call returns `permission_denied`.
+- **Quote push (`MoomooOAuthStreamer`, `server.mjs`):** besides `last_price` (`m: 1`), emits ticks from `data.pre_market` (`m: 0`), `data.after_market` (`m: 2`) and `data.overnight` (`m: 3`), using each object `price`, `volume` and `data_time_ms`. Objects older than 15 minutes are skipped. These feed Moomoo watchlist rows (`Ext` / `Ext%`) through `/api/moomoo-oauth/stream`. The chart red line still comes from `yahooLive`.
+- **Overnight candles (`moomooChart()`):** for US symbols with EXT on, a second `cur-kline` call with `extended_time=2` is merged into the `extended_time=1` bars (`moomooMergeBars`, keyed by `utcTime`). Failures are logged as `[Moomoo] overnight cur-kline failed:` and ignored. Live refreshes (`live=1`) include overnight too.
+- **Limit:** older paging (`history-kline`) still uses `extended_time=1`, so overnight bars are not backfilled past the latest `cur-kline` window (370 bars).
+- **Not implemented:** WebSocket `KLINE` push for live overnight candles (subscribe format not yet confirmed from the Moomoo docs).
+
+## Yahoo Overnight Limits
+- Yahoo chart bars stop at 20:00 ET even with `includePrePost=true`; Yahoo quote pages state the chart does not reflect the overnight price. Only live ticks with `t.m === 3` exist, so Yahoo charts show the red `Overnight` line but no overnight candles.
+- Possible future work: merge Moomoo overnight bars into Yahoo charts when Moomoo OAuth is connected. Re-test the Yahoo chart endpoint after exchange 23-hour trading starts (scheduled December 2026).
+
+## Hosting Notes (estimates, not measured)
+- Server is plain Node 22+ with no native dependencies; official `node` images support arm64 (prefer a Debian `node:22-slim` base over Alpine on ARM).
+- Upstream sockets close 30 s after the last browser leaves, so an idle 24/7 server moves almost no data. About 2 h/day of use is roughly 1-3.5 GB/month of egress.
+- Persist `WICKLINE_DATA_DIR` (default `~/.wickline`) as a volume: it holds Moomoo OAuth tokens and downloaded history.
+- The server has no login; put it behind a VPN or auth proxy before exposing it. Moomoo OAuth redirect URI must match the cloud URL.
+

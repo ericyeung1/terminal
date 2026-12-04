@@ -1,1 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#0F0F11"/><path d="M12 3.5v17" stroke="#E5484D" stroke-width="2" stroke-linecap="round"/><rect x="8" y="7.5" width="8" height="9" rx="2" fill="#E5484D"/></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Tapestry">
+  <defs>
+    <linearGradient id="tapestry-line" x1="10" y1="48" x2="54" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8"/>
+      <stop offset="0.55" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#A855F7"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="#0B1220"/>
+  <path d="M11 46 L23 31 L33 38 L53 16" fill="none" stroke="url(#tapestry-line)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="53" cy="16" r="5.5" fill="#FFFFFF"/>
+  <path d="M20 50h24" stroke="#38BDF8" stroke-width="4" stroke-linecap="round" opacity="0.65"/>
+</svg>

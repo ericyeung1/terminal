@@ -474,8 +474,24 @@ export class QuoteList {
   }
   const handle = document.createElement('div');
   handle.className = 'wl-splitter';
-  handle.title = 'Drag left or right to resize Watchlist';
+  handle.title = 'Drag left or right to resize Watchlist; double-click to auto-fit';
   wl.prepend(handle);
+  const _autoFitWl = () => {
+    const nodes = Array.from(wl.querySelectorAll('.wl-hdr, .wl-row'))
+      .filter((n) => n.offsetParent !== null);
+    let needed = 0;
+    for (const node of nodes) {
+      needed = Math.max(needed, node.scrollWidth || 0);
+    }
+    const next = Math.max(240, Math.min(760, Math.round(needed + 18)));
+    document.documentElement.style.setProperty('--wl-w', next + 'px');
+    localStorage.setItem('wl.width', String(next));
+    window.dispatchEvent(new Event('resize'));
+  };
+  handle.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    _autoFitWl();
+  });
   handle.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     handle.classList.add('dragging');

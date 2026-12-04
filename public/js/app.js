@@ -825,10 +825,10 @@ function syncTitle() {
   if (!v) return;
   const last = v.lastBar;
   const prev = v.bars[v.bars.length - 2];
-  if (!last || !v.feed) { document.title = `${v.ticker} · Wickline`; return; } // loading or failed
+  if (!last || !v.feed) { document.title = `${v.ticker} · Tapestry`; return; } // loading or failed
   if (v.replay) { document.title = t('app.titleReplay', { ticker: v.ticker, price: v.formatPrice(last.close) }); return; }
   const pct = prev ? ((last.close - prev.close) / prev.close) * 100 : 0;
-  document.title = `${v.ticker} ${v.formatPrice(last.close)} ${pct >= 0 ? '▲' : '▼'}${fixed(Math.abs(pct), 2)}% · Wickline`;
+  document.title = `${v.ticker} ${v.formatPrice(last.close)} ${pct >= 0 ? '▲' : '▼'}${fixed(Math.abs(pct), 2)}% · Tapestry`;
 }
 
 let toastTimer;
@@ -1561,7 +1561,7 @@ const alerts = new AlertManager({
     $('#alert-toasts').prepend(card);
     setTimeout(() => card.remove(), 60000);
     if ('Notification' in window && Notification.permission === 'granted') {
-      try { new Notification(`Wickline: ${what}`, { body: a.message || t('alert.notifyBody', { price: a.triggerPrice }), tag: a.id }); } catch { /* ignore */ }
+      try { new Notification(`Tapestry: ${what}`, { body: a.message || t('alert.notifyBody', { price: a.triggerPrice }), tag: a.id }); } catch { /* ignore */ }
     }
   },
   onChange: (items) => {
@@ -1772,7 +1772,7 @@ dataMode().then((mode) => {
   syncHeader();
   showTab(store.get('sideTab', 'markets'));
 });
-if (POPOUT) document.title = `${activeView.ticker} · Wickline`;
+if (POPOUT) document.title = `${activeView.ticker} · Tapestry`;
 
 // Desktop app: tell the user when a newer version is on GitHub Releases (they can turn it off).
 async function updateCheck() {
