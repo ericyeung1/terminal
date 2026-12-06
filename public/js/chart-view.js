@@ -24,6 +24,7 @@ import { alertLineStyle, alertAtCoordinate, ALERT_LINE_ID_PREFIX } from './alert
 import { applyEntryVisibility, isHidden, setHiddenFlag, syncMarkers } from './entry-visibility.js';
 import { closeFibPanel, fibPanelId, openFibPanel } from './fib-panel.js';
 import { closePointEditor, editablePoints, openPointEditor, pointEditorId, refreshPointEditor } from './point-editor.js';
+import { calcPositionMetrics, formatQty, loadPositionDefaults, sanitizePositionSettings } from './position-calc.js';
 import { STROKE_STYLES, STROKE_TOOLS, STROKE_WIDTH, clampWidth, strokeOf } from './stroke.js';
 import { BandFill, Countdown, TradeLines } from './primitives.js';
 import { engine, scriptStore } from './scripts.js';
@@ -446,6 +447,7 @@ export class ChartView {
         </label>
         <button data-db="alert" title="${t('chart.alertAtPrice')}" hidden>${ICON_BELL}</button>
         <button data-db="labels" class="db-labels" hidden>${ICON_LABELS}</button>
+        <button data-db="pos" class="db-pos" title="Position sizing &amp; risk calculator" aria-label="Position sizing and risk calculator" hidden></button>
         <button data-db="edit" title="${t('draw.edit')}" aria-label="${t('draw.edit')}" hidden>${ICON_EDIT}</button>
         <button data-db="fib" title="${t('common.settings')}" aria-label="${t('common.settings')}" hidden>${ICON_GEAR}</button>
         <button data-db="tpl" title="${t('tpl.drawButton')}" aria-label="${t('tpl.drawButton')}" aria-haspopup="dialog">${ICON_TEMPLATE}</button>
@@ -974,6 +976,7 @@ export class ChartView {
         if (d) this.hooks.onCreateAlert?.(this, d.p1.price);
       }
       if (act === 'fib') this.toggleFibPanel(e.target.closest('[data-db="fib"]'));
+      if (act === 'pos') this.togglePointEditor(e.target.closest('[data-db="pos"]'));
       if (act === 'edit') this.togglePointEditor(e.target.closest('[data-db="edit"]'));
     });
     bar.querySelector('.db-text').addEventListener('input', (e) => this.drawings.updateSelected({ text: e.target.value }));
@@ -1059,6 +1062,23 @@ export class ChartView {
     const labels = bar.querySelector('[data-db="labels"]');
     labels.hidden = !['long', 'short', 'avwap'].includes(d.type); // a Fib's labels are in its settings
     bar.querySelector('[data-db="fib"]').hidden = d.type !== 'fib';
+    const posBtn = bar.querySelector('[data-db="pos"]');
+    const isPos = d.type === 'long' || d.type === 'short';
+    posBtn.hidden = !isPos;
+    if (isPos) {
+      const posCfg = sanitizePositionSettings(d.pos, loadPositionDefaults());
+      const stopPrice = d.p3 ? d.p3.price : d.p1.price - (d.p2.price - d.p1.price);
+      const metrics = calcPositionMetrics({
+        side: d.type,
+        entry: d.p1.price,
+        target: d.p2.price,
+        stop: stopPrice,
+        accountSize: posCfg.accountSize,
+        riskPct: posCfg.riskPct,
+      });
+      const rPct = Number(posCfg.riskPct.toFixed(2));
+      posBtn.textContent = metrics.valid ? `Qty ${formatQty(metrics.qty)} · ${rPct}%` : `Size · ${rPct}%`;
+    }
     bar.querySelector('[data-db="edit"]').hidden = !editablePoints(d).length;
     const lock = bar.querySelector('[data-db="lock"]');
     lock.classList.toggle('on', !!d.locked);

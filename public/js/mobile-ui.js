@@ -58,16 +58,45 @@
   }
   window.addEventListener('popstate', function () { if (sheet) closeSheet(true); });
 
+  var STAR_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>';
+  var renderMobileFavs = null;
+
   function grid(items) {
     var g = document.createElement('div');
     g.className = 'mob-grid';
     items.forEach(function (it) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = 'mob-chip' + (it.on ? ' on' : '');
+      b.className = 'mob-chip' + (it.on ? ' on' : '') + (it.fav ? ' has-star' : '');
       b.innerHTML = it.html;
       b.onclick = function () { closeSheet(); setTimeout(it.run, 30); };
-      g.appendChild(b);
+      if (!it.fav) {
+        g.appendChild(b);
+        return;
+      }
+      var wrap = document.createElement('div');
+      wrap.className = 'mob-chip-wrap';
+      var star = document.createElement('button');
+      star.type = 'button';
+      star.className = 'mob-chip-star' + (it.fav.on ? ' on' : '');
+      star.innerHTML = STAR_SVG;
+      var syncStar = function (on) {
+        star.classList.toggle('on', on);
+        star.setAttribute('aria-pressed', String(on));
+        var lbl = (on ? 'Unpin ' : 'Pin ') + it.fav.label;
+        star.setAttribute('aria-label', lbl);
+        star.title = lbl;
+      };
+      syncStar(!!it.fav.on);
+      star.onclick = function (e) {
+        e.stopPropagation();
+        var nowOn = !!it.fav.toggle();
+        syncStar(nowOn);
+        if (renderMobileFavs) renderMobileFavs(true);
+      };
+      wrap.appendChild(b);
+      wrap.appendChild(star);
+      g.appendChild(wrap);
     });
     return g;
   }
@@ -132,6 +161,11 @@
             html: tool.icon + '<span>' + esc(tool.label) + '</span>',
             on: cur.tool === tool.id,
             run: function () { api.select(tool.id); },
+            fav: api.toggleFavorite ? {
+              on: api.hasFavorite(tool.id),
+              label: tool.label,
+              toggle: function () { return api.toggleFavorite(tool.id); },
+            } : null,
           };
         })));
       });
@@ -169,18 +203,35 @@
     },
   ];
 
+  var MORE_LABEL_MAP = {};
+  MORE_GROUPS.forEach(function (grp) {
+    grp.items.forEach(function (p) { MORE_LABEL_MAP[p[0]] = p[1]; });
+  });
+
+  function actionIconHtml(id, el) {
+    if (MORE_ICONS[id]) return MORE_ICONS[id];
+    var svg = el && el.querySelector('svg');
+    return svg ? svg.outerHTML : '';
+  }
+
   function moreSheet() {
     var wrap = document.createElement('div');
+    var favAct = window.__wicklineFavActions;
     MORE_GROUPS.forEach(function (grp, idx) {
       var items = [];
       grp.items.forEach(function (p) {
         var el = document.getElementById(p[0]);
         if (!el || el.hidden) return;
-        var svg = MORE_ICONS[p[0]] || (el.querySelector('svg') ? el.querySelector('svg').outerHTML : '');
+        var svg = actionIconHtml(p[0], el);
         items.push({
           html: svg + '<span>' + esc(p[1]) + '</span>',
           on: el.classList.contains('on'),
           run: function () { el.click(); },
+          fav: favAct ? {
+            on: favAct.has(p[0]),
+            label: p[1],
+            toggle: function () { return favAct.toggle(p[0]); },
+          } : null,
         });
       });
       if (!items.length) return;
@@ -218,12 +269,101 @@
         '<button type="button" class="mob-sym-btn" data-a="sym" aria-label="Change symbol"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><b id="mob-sym">Symbol</b></button>' +
         '<button type="button" class="mob-tf-btn" id="mob-tf-btn" data-a="tf" aria-haspopup="true" aria-expanded="false" aria-label="Change timeframe"><span id="mob-tf">1H</span><svg viewBox="0 0 10 6" width="8" height="5" aria-hidden="true"><path d="M1 4.5l4-3.5 4 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
       '</div>' +
+      '<div class="mob-fav-strip" id="mob-fav-strip" role="group" aria-label="Pinned favorites" hidden></div>' +
       '<div class="mob-dock-right">' +
         '<button type="button" class="mob-icon-btn" data-a="ind" title="Indicators" aria-label="Indicators"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 17l5-6 4 4 8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>' +
         '<button type="button" class="mob-icon-btn" data-a="draw" title="Draw" aria-label="Drawing tools"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 20l4-1L19 8l-3-3L5 16z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>' +
         '<button type="button" class="mob-icon-btn" data-a="more" title="More" aria-label="More tools"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg></button>' +
       '</div>';
     document.body.appendChild(dock);
+
+    var favStrip = $('#mob-fav-strip', dock);
+    var lastFavSig = '';
+    var hookedToolFavs = false;
+    var hookedActFavs = false;
+
+    function syncFavStripStates() {
+      if (!favStrip || favStrip.hidden) return;
+      var curTool = (window.__wicklineDrawApi && window.__wicklineDrawApi.current().tool) || 'cursor';
+      [].slice.call(favStrip.querySelectorAll('[data-fav-tool]')).forEach(function (b) {
+        b.classList.toggle('on', b.dataset.favTool === curTool);
+      });
+      [].slice.call(favStrip.querySelectorAll('[data-fav-act]')).forEach(function (b) {
+        var el = document.getElementById(b.dataset.favAct);
+        b.hidden = !el || el.hidden;
+        if (el) b.classList.toggle('on', el.classList.contains('on'));
+      });
+    }
+
+    function renderFavStrip(force) {
+      if (!favStrip) return;
+      var api = window.__wicklineDrawApi;
+      var favAct = window.__wicklineFavActions;
+      if (!hookedToolFavs && api && api.onFavoritesChange) {
+        hookedToolFavs = true;
+        api.onFavoritesChange(function () { renderFavStrip(true); });
+      }
+      if (!hookedActFavs && favAct && favAct.onChange) {
+        hookedActFavs = true;
+        favAct.onChange(function () { renderFavStrip(true); });
+      }
+      var tools = (api && api.favorites) ? api.favorites() : [];
+      var acts = (favAct && favAct.list) ? favAct.list() : [];
+      var sig = tools.join(',') + '|' + acts.join(',');
+      if (!force && sig === lastFavSig) {
+        syncFavStripStates();
+        return;
+      }
+      lastFavSig = sig;
+      var frag = document.createDocumentFragment();
+      var count = 0;
+      tools.forEach(function (id) {
+        var meta = api && api.toolMeta ? api.toolMeta(id) : null;
+        if (!meta) return;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mob-fav-btn';
+        btn.dataset.favTool = id;
+        btn.title = meta.label;
+        btn.setAttribute('aria-label', meta.label);
+        btn.innerHTML = meta.icon;
+        frag.appendChild(btn);
+        count++;
+      });
+      acts.forEach(function (id) {
+        if (!MORE_LABEL_MAP[id]) return;
+        var el = document.getElementById(id);
+        if (!el) return;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mob-fav-btn';
+        btn.dataset.favAct = id;
+        btn.title = MORE_LABEL_MAP[id];
+        btn.setAttribute('aria-label', MORE_LABEL_MAP[id]);
+        btn.innerHTML = actionIconHtml(id, el);
+        btn.hidden = el.hidden;
+        frag.appendChild(btn);
+        count++;
+      });
+      favStrip.replaceChildren(frag);
+      favStrip.hidden = count === 0;
+      dock.classList.toggle('has-favs', count > 0);
+      syncFavStripStates();
+    }
+    renderMobileFavs = renderFavStrip;
+
+    favStrip.addEventListener('click', function (e) {
+      var btn = e.target.closest('button');
+      if (!btn) return;
+      closeTfPop();
+      if (btn.dataset.favTool && window.__wicklineDrawApi) {
+        window.__wicklineDrawApi.select(btn.dataset.favTool);
+      } else if (btn.dataset.favAct) {
+        var el = document.getElementById(btn.dataset.favAct);
+        if (el) el.click();
+        setTimeout(syncFavStripStates, 40);
+      }
+    });
 
     /* Thumb-level inline timeframe picker popover anchored right above the Chart Dock */
     var tfPop = document.createElement('div');
@@ -329,7 +469,7 @@
       var undoBtn = document.getElementById('undo-btn');
       pill.querySelector('[data-da="undo"]').hidden = !undoBtn || undoBtn.disabled;
     }
-    window.addEventListener('wickline:tool', function (e) { syncDrawPill(e.detail); });
+    window.addEventListener('wickline:tool', function (e) { syncDrawPill(e.detail); syncFavStripStates(); });
 
     /* Collapse chart indicator legend once on initial mobile view so candles stay unobstructed */
     var autoCollapsedDone = false;
@@ -379,8 +519,10 @@
       cEl.className = 'mob-q-chg' + (dir ? ' ' + dir : '');
     }
 
+    renderFavStrip(true);
     setInterval(function () {
       syncQuote();
+      renderFavStrip(false);
       autoCollapseMobileLegend();
     }, 500);
   }

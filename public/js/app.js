@@ -18,6 +18,7 @@ import {
 } from './theme.js';
 import { TOOLS, MAGNET_MODES } from './drawings.js';
 import { FavoriteToolsState, FavoriteToolsBar } from './favorite-tools.js';
+import { FavoriteActionsState, TOOLS_MENU_ACTION_SET, orderOverflowIds } from './favorite-actions.js';
 import { MiddleMouseEraser } from './middle-mouse-eraser.js';
 import { SymbolSearch } from './search.js';
 import { QuoteList, openWlColPicker } from './quote-list.js';
@@ -558,8 +559,81 @@ const OVERFLOW = ['fg-btn', 'wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appea
   'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'tools-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
 const toolsBtn = $('#tools-btn');
 const toolsMenu = $('#tools-menu');
+const favActionsBar = $('#fav-actions-bar');
 const moreBtn = $('#more-btn');
 const moreMenu = $('#more-menu');
+const favoriteActions = new FavoriteActionsState();
+window.__wicklineFavActions = favoriteActions;
+
+const ACTION_STAR_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>';
+const moreLabel = (b) => b.querySelector('span:not(.more-icon)')?.textContent.trim()
+  || b.title.split(/[:(：（]/)[0].trim()
+  || b.getAttribute('aria-label')
+  || b.textContent.trim();
+
+function makeActionStar(id, label) {
+  const star = document.createElement('button');
+  star.type = 'button';
+  star.className = 'action-favorite';
+  star.dataset.favAction = id;
+  star.dataset.favLabel = label;
+  star.innerHTML = ACTION_STAR_SVG;
+  syncOneActionStar(star);
+  return star;
+}
+
+function syncOneActionStar(star) {
+  const id = star.dataset.favAction;
+  const label = star.dataset.favLabel || id;
+  const on = favoriteActions.has(id);
+  const title = on ? `Remove ${label} from bar` : `Pin ${label} to bar`;
+  star.classList.toggle('on', on);
+  star.setAttribute('aria-pressed', String(on));
+  star.setAttribute('aria-label', title);
+  star.title = title;
+}
+
+function syncActionFavoriteStars() {
+  for (const star of document.querySelectorAll('[data-fav-action]')) syncOneActionStar(star);
+}
+
+function syncFavActionsActive() {
+  if (!favActionsBar) return;
+  for (const btn of favActionsBar.querySelectorAll('[data-fav-proxy]')) {
+    const src = document.getElementById(btn.dataset.favProxy);
+    if (src) btn.classList.toggle('on', src.classList.contains('on'));
+  }
+}
+
+function renderFavActionsBar() {
+  if (!favActionsBar) return;
+  const pinned = favoriteActions.list().filter((id) => TOOLS_MENU_ACTION_SET.has(id));
+  const buttons = [];
+  for (const id of pinned) {
+    const src = document.getElementById(id);
+    if (!src || (POPOUT && src.classList.contains('hide-popout'))) continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `tb-btn icon fav-act-btn${src.classList.contains('on') ? ' on' : ''}`;
+    btn.dataset.favProxy = id;
+    const label = moreLabel(src);
+    btn.title = src.title || label;
+    btn.setAttribute('aria-label', label);
+    const svgEl = src.querySelector('svg');
+    if (svgEl) btn.appendChild(svgEl.cloneNode(true));
+    else btn.textContent = label.slice(0, 2);
+    buttons.push(btn);
+  }
+  favActionsBar.replaceChildren(...buttons);
+  favActionsBar.hidden = !buttons.length;
+}
+
+favActionsBar?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-fav-proxy]');
+  if (!btn) return;
+  document.getElementById(btn.dataset.favProxy)?.click();
+});
+
 const overflows = () => topbar.scrollWidth > topbar.clientWidth;
 const shown = (el) => el.offsetParent !== null;
 function fitHeader() {
@@ -572,10 +646,10 @@ function fitHeader() {
   }
   if (overflows()) {
     moreBtn.hidden = false;
-    for (const id of OVERFLOW) {
+    for (const id of orderOverflowIds(OVERFLOW, favoriteActions.actions)) {
       if (!overflows()) break;
       const b = document.getElementById(id);
-      if (shown(b)) b.classList.add('ovf'); // ones already hidden (Ext off, pop-out window...) stay out of the menu
+      if (b && shown(b)) b.classList.add('ovf'); // ones already hidden (Ext off, pop-out window...) stay out of the menu
     }
     if (overflows()) topbar.classList.add('hdr-7'); // phones: only the active timeframe (the ▾ lists them all)
     // No divider left dangling before the spacer or another divider.
@@ -589,25 +663,43 @@ function fitHeader() {
   else if (!moreMenu.hidden) renderMoreMenu();
 }
 
-const moreLabel = (b) => b.querySelector('span')?.textContent.trim() || b.title.split(/[:(：（]/)[0].trim() || b.textContent.trim();
+function buildMoreRow(b) {
+  const row = document.createElement('div');
+  row.className = 'more-row';
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = `more-item${b.classList.contains('on') ? ' on' : ''}`;
+  item.dataset.for = b.id;
+  item.disabled = b.disabled;
+  item.title = b.title;
+  item.setAttribute('role', 'menuitem');
+  const icon = document.createElement('span');
+  icon.className = 'more-icon';
+  icon.append(...[...b.querySelectorAll('svg')].map((s) => s.cloneNode(true)));
+  const label = document.createElement('span');
+  const lblText = moreLabel(b);
+  label.textContent = lblText;
+  item.append(icon, label);
+  row.append(item, makeActionStar(b.id, lblText));
+  return row;
+}
+
 function renderMoreMenu() {
-  moreMenu.replaceChildren(...OVERFLOW.toReversed().map((id) => document.getElementById(id))
-    .filter((b) => b.classList.contains('ovf'))
-    .map((b) => {
-      const item = document.createElement('button');
-      item.className = `more-item${b.classList.contains('on') ? ' on' : ''}`;
-      item.dataset.for = b.id;
-      item.disabled = b.disabled;
-      item.title = b.title;
-      item.setAttribute('role', 'menuitem');
-      const icon = document.createElement('span');
-      icon.className = 'more-icon';
-      icon.append(...[...b.querySelectorAll('svg')].map((s) => s.cloneNode(true)));
-      const label = document.createElement('span');
-      label.textContent = moreLabel(b);
-      item.append(icon, label);
-      return item;
-    }));
+  const overflowRows = OVERFLOW.toReversed()
+    .map((id) => document.getElementById(id))
+    .filter((b) => b && b.classList.contains('ovf'))
+    .map(buildMoreRow);
+  const pinnedOnBar = favoriteActions.list()
+    .filter((id) => OVERFLOW.includes(id))
+    .map((id) => document.getElementById(id))
+    .filter((b) => b && !b.classList.contains('ovf') && !b.hidden);
+  if (pinnedOnBar.length) {
+    const hdr = document.createElement('div');
+    hdr.className = 'more-section';
+    hdr.textContent = 'Pinned on bar';
+    overflowRows.push(hdr, ...pinnedOnBar.map(buildMoreRow));
+  }
+  moreMenu.replaceChildren(...overflowRows);
 }
 moreBtn.addEventListener('click', () => {
   if (!moreMenu.hidden) { moreMenu.hidden = true; return; }
@@ -615,11 +707,19 @@ moreBtn.addEventListener('click', () => {
   openMenu(moreMenu, moreBtn);
 });
 moreMenu.addEventListener('click', (e) => {
+  const star = e.target.closest('[data-fav-action]');
+  if (star) { e.stopPropagation(); favoriteActions.toggle(star.dataset.favAction); return; }
   const item = e.target.closest('[data-for]');
   if (!item) return;
   moreMenu.hidden = true;
   document.getElementById(item.dataset.for).click();
 });
+favoriteActions.onChange(() => {
+  syncActionFavoriteStars();
+  renderFavActionsBar();
+  fitHeader();
+});
+renderFavActionsBar();
 new ResizeObserver(fitHeader).observe(topbar);
 document.fonts?.ready.then(fitHeader);
 
@@ -1097,20 +1197,30 @@ document.addEventListener('mousedown', (e) => {
 });
 
 if (toolsBtn && toolsMenu) {
-  const toolItems = [...toolsMenu.querySelectorAll('button')];
+  const toolItems = [...toolsMenu.querySelectorAll('button.more-item')];
+  for (const b of toolItems) {
+    const row = document.createElement('div');
+    row.className = `more-row${b.classList.contains('hide-popout') ? ' hide-popout' : ''}`;
+    b.replaceWith(row);
+    row.append(b, makeActionStar(b.id, moreLabel(b)));
+  }
   const syncToolsActive = () => {
     toolsBtn.classList.toggle('on', toolItems.some((b) => b.classList.contains('on')));
+    syncFavActionsActive();
   };
   const toolsObs = new MutationObserver(syncToolsActive);
   for (const b of toolItems) toolsObs.observe(b, { attributes: true, attributeFilter: ['class'] });
   toolsBtn.addEventListener('click', () => {
     const open = toolsMenu.hidden;
     if (!open) { toolsMenu.hidden = true; toolsBtn.setAttribute('aria-expanded', 'false'); return; }
+    syncActionFavoriteStars();
     openMenu(toolsMenu, toolsBtn.classList.contains('ovf') ? moreBtn : toolsBtn);
     toolsBtn.setAttribute('aria-expanded', 'true');
   });
   toolsMenu.addEventListener('click', (e) => {
-    if (!e.target.closest('button')) return;
+    const star = e.target.closest('[data-fav-action]');
+    if (star) { e.stopPropagation(); favoriteActions.toggle(star.dataset.favAction); return; }
+    if (!e.target.closest('button.more-item')) return;
     toolsMenu.hidden = true;
     toolsBtn.setAttribute('aria-expanded', 'false');
   });
@@ -1184,6 +1294,7 @@ window.__wicklineDrawApi = {
     id: g.id,
     tools: g.tools.map((id) => ({ id, label: TOOLS[id].label, points: TOOLS[id].points, icon: TOOL_ICONS[id] })),
   })),
+  toolMeta: (id) => (TOOLS[id] ? { id, label: TOOLS[id].label, points: TOOLS[id].points, icon: TOOL_ICONS[id] } : null),
   current: () => ({
     tool: activeView?.drawings?.tool || 'cursor',
     label: TOOLS[activeView?.drawings?.tool || 'cursor']?.label || '',
@@ -1197,6 +1308,10 @@ window.__wicklineDrawApi = {
     if (activeView?.drawings?.pending) activeView.drawings.cancel();
     selectTool('cursor');
   },
+  favorites: () => [...favoriteTools.tools],
+  hasFavorite: (id) => favoriteTools.has(id),
+  toggleFavorite: (id) => favoriteTools.toggle(id),
+  onFavoritesChange: (fn) => favoriteTools.onChange((kind) => { if (kind === 'tools') fn([...favoriteTools.tools]); }),
 };
 
 /** Magnet button: off → weak → strong → off, for every chart (new charts read the saved mode). */

@@ -533,13 +533,19 @@ class YahooLive {
       this.direct.setSymbols([...this.subs.keys()]);
       return;
     }
-    const key = [...this.subs.keys()].sort().join(',');
+    const syms = [...this.subs.keys()].sort();
+    const key = syms.join(',');
     if (key === this.key && this.es) return;
     this.key = key;
     this.es?.close();
     this.es = null;
     if (!key) return;
-    this.es = new EventSource(apiUrl(`api/yahoo/stream?symbols=${encodeURIComponent(key)}`));
+    const moomooSyms = syms.filter((x) => x.startsWith('MOOMOO:')).map((x) => x.slice('MOOMOO:'.length));
+    const useMoomoo = moomooSyms.length > 0 && moomooSyms.length === syms.length;
+    const streamUrl = useMoomoo
+      ? apiUrl(`api/moomoo-oauth/stream?symbols=${encodeURIComponent(moomooSyms.join(','))}`)
+      : apiUrl(`api/yahoo/stream?symbols=${encodeURIComponent(key)}`);
+    this.es = new EventSource(streamUrl);
     this.es.onmessage = (e) => {
       let t;
       try { t = JSON.parse(e.data); } catch { return; }
@@ -604,10 +610,12 @@ class YahooFeed {
   }
 
   url(live) {
-    const p = new URLSearchParams({ symbol: this.ticker, tf: this.tf.id });
+    const isMoomoo = this.ticker.startsWith('MOOMOO:');
+    const sym = isMoomoo ? this.ticker.slice('MOOMOO:'.length) : this.ticker;
+    const p = new URLSearchParams({ symbol: sym, tf: this.tf.id });
     if (live) p.set('live', '1');
     if (this.ext) p.set('prepost', '1');
-    return apiUrl(`api/yahoo/chart?${p}`);
+    return apiUrl(isMoomoo ? `api/moomoo-oauth/chart?${p}` : `api/yahoo/chart?${p}`);
   }
 
   async loadInitial() {

@@ -5,6 +5,18 @@
 
 import { t } from './i18n.js';
 import { esc } from './util.js';
+import {
+  calcPositionMetrics,
+  calcTargetPrice,
+  calcTargetPriceByRr,
+  formatMoney,
+  formatPct,
+  formatQty,
+  formatRr,
+  loadPositionDefaults,
+  sanitizePositionSettings,
+  savePositionDefaults,
+} from './position-calc.js';
 
 /** Drawings that can carry a label of their own (text and arrow symbols already have one). */
 export const LABEL_TOOLS = new Set(['trend', 'ray', 'extended', 'arrow', 'channel', 'hline', 'hray', 'vline', 'rect']);
@@ -94,7 +106,19 @@ export function pointPatch(d, key, field, value) {
 
 // --- the panel ----------------------------------------------------------------------------------
 
-const panel = { el: null, id: null, d: null, opts: null };
+const panel = { el: null, id: null, d: null, opts: null, saveTimer: null, internal: false };
+
+const isPositionDrawing = (d) => d?.type === 'long' || d?.type === 'short';
+
+function emitChange(patch) {
+  if (!panel.opts?.onChange) return;
+  panel.internal = true;
+  try {
+    panel.opts.onChange(patch);
+  } finally {
+    panel.internal = false;
+  }
+}
 
 /** A price for the price box: rounded to the symbol's decimals, with the language's decimal mark. */
 function fmtPrice(v, opts) {
@@ -103,10 +127,107 @@ function fmtPrice(v, opts) {
   return opts.decimalComma ? s.replace('.', ',') : s;
 }
 
+function fmtNum(v, opts, maxDecimals = 2) {
+  if (!Number.isFinite(v)) return '';
+  const s = String(+v.toFixed(maxDecimals));
+  return opts.decimalComma ? s.replace('.', ',') : s;
+}
+
+function positionConfig(d) {
+  return sanitizePositionSettings(d?.pos, loadPositionDefaults());
+}
+
+function positionMetricsOf(d, cfg) {
+  const entry = d.p1?.price;
+  const target = d.p2?.price;
+  const stop = d.p3 ? d.p3.price : entry - (target - entry);
+  return calcPositionMetrics({
+    side: d.type,
+    entry,
+    target,
+    stop,
+    accountSize: cfg.accountSize,
+    riskPct: cfg.riskPct,
+  });
+}
+
+function updatePositionSummary() {
+  if (!panel.el || !panel.d || !isPositionDrawing(panel.d)) return;
+  const cfg = positionConfig(panel.d);
+  const m = positionMetricsOf(panel.d, cfg);
+  const set = (stat, text) => {
+    const node = panel.el.querySelector(`[data-pe-stat="${stat}"]`);
+    if (node) node.textContent = text;
+  };
+  set('riskUsd', m.riskAmount > 0 ? formatMoney(-m.riskAmount, { signed: true }) : '—');
+  set('qty', m.valid ? formatQty(m.qty) : '—');
+  set('posVal', m.valid ? `Val ${formatMoney(m.positionValue)}` : 'Set stop & risk');
+  set('tpProfit', m.valid ? formatMoney(m.tpProfit, { signed: true }) : '—');
+  set('tpPct', `${formatRr(m.signedRr)} (${formatPct(m.tpPct)})`);
+  set('slLoss', m.valid ? formatMoney(m.slLoss, { signed: true }) : '—');
+  set('slPct', formatPct(m.slPct));
+  set('rr', m.rr > 0 ? `1 : ${m.rr.toFixed(2)}` : '—');
+}
+
+function positionSectionHtml(d, opts) {
+  const cfg = positionConfig(d);
+  const m = positionMetricsOf(d, cfg);
+  const isRr = cfg.tpMode !== 'pct';
+  const tpVal = isRr ? cfg.tpRr : cfg.tpPct;
+  return `
+    <div class="pe-pos-box">
+      <div class="pop-section">Position Sizing</div>
+      <label class="pe-field"><span>Account ($)</span>
+        <input type="text" inputmode="decimal" data-pe="pos-account" value="${esc(fmtNum(cfg.accountSize, opts, 2))}" aria-label="Account size"></label>
+      <label class="pe-field"><span>Risk (%)</span>
+        <div class="pe-inline-group">
+          <input type="text" inputmode="decimal" data-pe="pos-risk" value="${esc(fmtNum(cfg.riskPct, opts, 2))}" aria-label="Risk percent">
+          <span class="pe-inline-hint" data-pe-stat="riskUsd">${esc(m.riskAmount > 0 ? formatMoney(-m.riskAmount, { signed: true }) : '—')}</span>
+        </div>
+      </label>
+      <div class="pe-field">
+        <span data-pe-tp-label>${isRr ? 'Default TP (R)' : 'Default TP (%)'}</span>
+        <div class="pe-inline-group">
+          <input type="text" inputmode="decimal" data-pe="pos-tp" value="${esc(fmtNum(tpVal, opts, 2))}" aria-label="${isRr ? 'Default take profit R:R' : 'Default take profit percent'}">
+          <div class="pe-seg" role="group" aria-label="Take profit unit">
+            <button type="button" class="pe-seg-btn${isRr ? ' on' : ''}" data-pe-tpmode="rr" aria-pressed="${isRr}">R:R</button>
+            <button type="button" class="pe-seg-btn${!isRr ? ' on' : ''}" data-pe-tpmode="pct" aria-pressed="${!isRr}">%</button>
+          </div>
+          <button type="button" class="pe-mini-btn" data-pe="apply-tp" title="Apply Default TP to Target price">Apply</button>
+        </div>
+      </div>
+      <div class="pe-pos-summary" aria-live="polite">
+        <div class="pe-pos-stat">
+          <span class="pe-stat-lbl">Suggested Size</span>
+          <strong data-pe-stat="qty">${esc(m.valid ? formatQty(m.qty) : '—')}</strong>
+          <small data-pe-stat="posVal">${esc(m.valid ? `Val ${formatMoney(m.positionValue)}` : 'Set stop & risk')}</small>
+        </div>
+        <div class="pe-pos-stat">
+          <span class="pe-stat-lbl">TP Profit</span>
+          <strong class="up" data-pe-stat="tpProfit">${esc(m.valid ? formatMoney(m.tpProfit, { signed: true }) : '—')}</strong>
+          <small data-pe-stat="tpPct">${esc(`${formatRr(m.signedRr)} (${formatPct(m.tpPct)})`)}</small>
+        </div>
+        <div class="pe-pos-stat">
+          <span class="pe-stat-lbl">Max Risk (SL)</span>
+          <strong class="down" data-pe-stat="slLoss">${esc(m.valid ? formatMoney(m.slLoss, { signed: true }) : '—')}</strong>
+          <small data-pe-stat="slPct">${esc(formatPct(m.slPct))}</small>
+        </div>
+        <div class="pe-pos-stat">
+          <span class="pe-stat-lbl">Risk / Reward</span>
+          <strong data-pe-stat="rr">${esc(m.rr > 0 ? `1 : ${m.rr.toFixed(2)}` : '—')}</strong>
+          <small>R:R Ratio</small>
+        </div>
+      </div>
+    </div>`;
+}
+
 function render() {
   const { d, opts } = panel;
   const daily = opts.daily;
+  const isPos = isPositionDrawing(d);
+  panel.el.classList.toggle('pe-is-pos', isPos);
   const fmt = (v) => fmtPrice(v, opts);
+  const posHtml = isPos ? positionSectionHtml(d, opts) : '';
   const rows = editablePoints(d).map((p) => `
     <div class="pe-point" data-key="${p.key}">
       <div class="pop-section">${esc(p.name)}</div>
@@ -125,8 +246,55 @@ function render() {
       <input type="text" maxlength="60" data-pe="label" value="${esc(d.label || '')}" placeholder="${esc(t('draw.ed.labelPh'))}"></label>
     <label class="pe-field"><span>${esc(t('draw.ed.labelPos'))}</span>
       <select data-pe="labelPos">${Object.entries(posNames).map(([v, k]) => `<option value="${v}"${v === pos ? ' selected' : ''}>${esc(t(k))}</option>`).join('')}</select></label>` : '';
-  panel.el.innerHTML = `<div class="pop-title">${esc(opts.title)}</div>${rows}${label}
-    <div class="pop-actions"><button class="btn-primary" data-pe="done">${esc(t('common.done'))}</button></div>`;
+  const saveDefaultBtn = isPos
+    ? '<button type="button" class="btn-ghost pe-save-defaults" data-pe="save-defaults">Save as default</button>'
+    : '';
+  panel.el.innerHTML = `<div class="pop-title">${esc(opts.title)}</div>${posHtml}${rows}${label}
+    <div class="pop-actions">${saveDefaultBtn}<button type="button" class="btn-primary" data-pe="done">${esc(t('common.done'))}</button></div>`;
+}
+
+function readPosInputs() {
+  const cur = positionConfig(panel.d);
+  if (!panel.el || !panel.opts) return cur;
+  const read = (attr, fb, max = Infinity) => {
+    const inp = panel.el.querySelector(`input[data-pe="${attr}"]`);
+    if (!inp) return fb;
+    const parsed = parsePrice(inp.value, panel.opts.decimalComma);
+    return parsed != null && parsed >= 0 && parsed <= max ? parsed : fb;
+  };
+  const isRr = cur.tpMode !== 'pct';
+  const tpVal = read('pos-tp', isRr ? cur.tpRr : cur.tpPct);
+  return sanitizePositionSettings({
+    accountSize: read('pos-account', cur.accountSize),
+    riskPct: read('pos-risk', cur.riskPct, 100),
+    tpMode: cur.tpMode,
+    tpRr: isRr ? tpVal : cur.tpRr,
+    tpPct: isRr ? cur.tpPct : tpVal,
+  }, cur);
+}
+
+function applyDefaultTpToTarget(tpValOverride) {
+  if (!panel.d || !panel.opts || !isPositionDrawing(panel.d)) return;
+  const cur = readPosInputs();
+  const isRr = cur.tpMode !== 'pct';
+  const val = tpValOverride != null ? tpValOverride : (isRr ? cur.tpRr : cur.tpPct);
+  const nextPos = sanitizePositionSettings({
+    ...cur,
+    [isRr ? 'tpRr' : 'tpPct']: val,
+  }, cur);
+  const entry = panel.d.p1?.price;
+  const stop = panel.d.p3 ? panel.d.p3.price : entry - (panel.d.p2?.price - entry);
+  const targetPrice = isRr
+    ? calcTargetPriceByRr(entry, stop, nextPos.tpRr, panel.d.type)
+    : calcTargetPrice(entry, nextPos.tpPct, panel.d.type);
+  if (targetPrice == null) return;
+  const patch = { pos: nextPos, p2: { ...panel.d.p2, price: targetPrice } };
+  emitChange(patch);
+  const targetInput = panel.el?.querySelector('.pe-point[data-key="p2"] input[data-pe="price"]');
+  if (targetInput && document.activeElement !== targetInput) {
+    targetInput.value = fmtPrice(targetPrice, panel.opts);
+  }
+  updatePositionSummary();
 }
 
 function ensurePanel() {
@@ -136,6 +304,30 @@ function ensurePanel() {
   el.hidden = true;
   document.body.append(el);
   panel.el = el;
+
+  const commitPosField = (input, { applyTp = false, restore = true } = {}) => {
+    const what = input.dataset.pe;
+    if (!panel.d || !panel.opts || !isPositionDrawing(panel.d)) return;
+    const cur = positionConfig(panel.d);
+    const key = what === 'pos-account' ? 'accountSize'
+      : what === 'pos-risk' ? 'riskPct'
+      : what === 'pos-tp' ? (cur.tpMode === 'pct' ? 'tpPct' : 'tpRr')
+      : null;
+    if (!key) return;
+    const parsed = parsePrice(input.value, panel.opts.decimalComma);
+    if (parsed == null || parsed < 0 || (key === 'riskPct' && parsed > 100)) {
+      if (restore) input.value = fmtNum(cur[key], panel.opts, 2);
+      return;
+    }
+    const nextPos = sanitizePositionSettings({ ...cur, [key]: parsed }, cur);
+    if (applyTp && what === 'pos-tp' && parsed > 0) {
+      applyDefaultTpToTarget(parsed);
+      return;
+    }
+    emitChange({ pos: nextPos });
+    updatePositionSummary();
+  };
+
   // A field is applied when it's left or Enter is pressed (text boxes report that as "change"), and
   // a date as soon as it's a whole date: picked from the calendar, or typed (a date box reports
   // "change" after every part, with a year of 0002 on the way to 2026: those are skipped). A value
@@ -143,8 +335,12 @@ function ensurePanel() {
   const commit = (input, restore = true) => {
     const what = input.dataset.pe;
     if (!panel.d || !panel.opts || !what) return;
-    if (what === 'label') { panel.opts.onChange({ label: input.value.trim() || undefined }); return; }
-    if (what === 'labelPos') { panel.opts.onChange({ labelPos: input.value === labelPosDefault(panel.d.type) ? undefined : input.value }); return; }
+    if (what === 'pos-account' || what === 'pos-risk' || what === 'pos-tp') {
+      commitPosField(input, { applyTp: what === 'pos-tp', restore });
+      return;
+    }
+    if (what === 'label') { emitChange({ label: input.value.trim() || undefined }); return; }
+    if (what === 'labelPos') { emitChange({ labelPos: input.value === labelPosDefault(panel.d.type) ? undefined : input.value }); return; }
     const key = input.closest('.pe-point')?.dataset.key;
     if (!key) return;
     const value = what === 'price' ? parsePrice(input.value, panel.opts.decimalComma) : inputToTime(input.value, panel.opts.daily);
@@ -153,11 +349,66 @@ function ensurePanel() {
       if (restore) input.value = what === 'price' ? fmtPrice(old, panel.opts) : timeToInput(old ?? 0, panel.opts.daily);
       return;
     }
-    if (value !== old) panel.opts.onChange(pointPatch(panel.d, key, what, value));
+    if (value !== old) {
+      emitChange(pointPatch(panel.d, key, what, value));
+      updatePositionSummary();
+    }
   };
+  el.addEventListener('input', (e) => {
+    const what = e.target.dataset?.pe;
+    if (what === 'pos-account' || what === 'pos-risk' || what === 'pos-tp') {
+      commitPosField(e.target, { applyTp: false, restore: false });
+    }
+  });
   el.addEventListener('change', (e) => commit(e.target, e.target.dataset.pe !== 'time'));
   el.addEventListener('focusout', (e) => { if (e.target.dataset?.pe === 'time') commit(e.target); });
-  el.addEventListener('click', (e) => { if (e.target.closest('[data-pe="done"]')) closePointEditor(); });
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('[data-pe="done"]')) { closePointEditor(); return; }
+    const modeBtn = e.target.closest('[data-pe-tpmode]');
+    if (modeBtn && panel.d && isPositionDrawing(panel.d)) {
+      const nextMode = modeBtn.dataset.peTpmode === 'pct' ? 'pct' : 'rr';
+      const cur = readPosInputs();
+      if (cur.tpMode !== nextMode) {
+        const nextPos = sanitizePositionSettings({ ...cur, tpMode: nextMode }, cur);
+        emitChange({ pos: nextPos });
+        const lbl = el.querySelector('[data-pe-tp-label]');
+        if (lbl) lbl.textContent = nextMode === 'rr' ? 'Default TP (R)' : 'Default TP (%)';
+        const tpInput = el.querySelector('input[data-pe="pos-tp"]');
+        if (tpInput) {
+          tpInput.value = fmtNum(nextMode === 'rr' ? nextPos.tpRr : nextPos.tpPct, panel.opts, 2);
+          tpInput.setAttribute('aria-label', nextMode === 'rr' ? 'Default take profit R:R' : 'Default take profit percent');
+        }
+        el.querySelectorAll('[data-pe-tpmode]').forEach((b) => {
+          const on = b.dataset.peTpmode === nextMode;
+          b.classList.toggle('on', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+      }
+      return;
+    }
+    if (e.target.closest('[data-pe="apply-tp"]')) {
+      const tpInput = el.querySelector('input[data-pe="pos-tp"]');
+      const parsed = tpInput ? parsePrice(tpInput.value, panel.opts?.decimalComma) : null;
+      applyDefaultTpToTarget(parsed != null && parsed > 0 ? parsed : undefined);
+      return;
+    }
+    const saveBtn = e.target.closest('[data-pe="save-defaults"]');
+    if (saveBtn && panel.d && isPositionDrawing(panel.d)) {
+      const cfg = readPosInputs();
+      savePositionDefaults(cfg);
+      emitChange({ pos: cfg });
+      updatePositionSummary();
+      saveBtn.textContent = 'Saved ✓';
+      saveBtn.classList.add('saved');
+      clearTimeout(panel.saveTimer);
+      panel.saveTimer = setTimeout(() => {
+        if (saveBtn.isConnected) {
+          saveBtn.textContent = 'Save as default';
+          saveBtn.classList.remove('saved');
+        }
+      }, 1500);
+    }
+  });
   // Typing here must not reach the chart's shortcuts (Delete would remove the drawing).
   el.addEventListener('keydown', (e) => {
     e.stopPropagation();
@@ -165,7 +416,7 @@ function ensurePanel() {
     else if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur();
   });
   document.addEventListener('mousedown', (e) => {
-    if (!el.hidden && !el.contains(e.target) && !e.target.closest('[data-db="edit"]')) closePointEditor();
+    if (!el.hidden && !el.contains(e.target) && !e.target.closest('[data-db="edit"], [data-db="pos"]')) closePointEditor();
   });
 }
 
@@ -191,11 +442,17 @@ export function openPointEditor(anchor, d, opts) {
 export function refreshPointEditor(d) {
   if (!panel.el || panel.el.hidden || panel.id !== d?.id) return;
   panel.d = d;
-  if (!panel.el.contains(document.activeElement)) render();
+  if (panel.internal || panel.el.contains(document.activeElement)) {
+    updatePositionSummary();
+    return;
+  }
+  render();
 }
 
 export function closePointEditor() {
   if (panel.el) panel.el.hidden = true;
+  clearTimeout(panel.saveTimer);
+  panel.saveTimer = null;
   panel.id = null;
   panel.d = null;
   panel.opts = null;

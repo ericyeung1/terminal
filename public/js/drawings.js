@@ -3,11 +3,18 @@
 // history loading and chart-type changes. Saved per symbol in localStorage.
 
 import { t } from './i18n.js';
-import { fixed, store as settings } from './util.js';
+import { store as settings } from './util.js';
 import { STROKE_TOOLS, strokeOf } from './stroke.js';
 import { activeLevels, fibOf, labelText, levelPrice } from './fib.js';
 import { LABEL_TOOLS, labelPosDefault } from './point-editor.js';
 import { measurementStats, measurementText } from './measurement.js';
+import {
+  calcTargetPrice,
+  calcTargetPriceByRr,
+  formatPositionLabels,
+  loadPositionDefaults,
+  sanitizePositionSettings,
+} from './position-calc.js';
 
 export const TOOLS = {
   cursor: { label: t('draw.tool.cursor'), points: 0 },
@@ -489,10 +496,28 @@ export class DrawingLayer {
     }
     const y1 = this._y(item.p1.price), y2 = this._y(item.p2.price);
     if (y1 != null && (y2 == null || Math.abs(y2 - y1) < 6)) {
+      const cfg = sanitizePositionSettings(item.pos, loadPositionDefaults());
       const h = this.chart.panes?.()[0]?.getHeight?.() || 400;
-      const dy = Math.max(30, h * 0.08) * (item.type === 'long' ? -1 : 1);
-      const price = this.series.coordinateToPrice(y1 + dy);
-      if (price != null) item.p2.price = price;
+      const isLong = item.type === 'long';
+      if (cfg.tpMode === 'pct' && cfg.tpPct > 0) {
+        const tpPrice = calcTargetPrice(item.p1.price, cfg.tpPct, item.type);
+        if (tpPrice != null) {
+          item.p2.price = tpPrice;
+          return;
+        }
+      }
+      const dy = Math.max(26, h * 0.07);
+      const stopPrice = this.series.coordinateToPrice(y1 + dy * (isLong ? 1 : -1));
+      if (stopPrice != null && cfg.tpRr > 0) {
+        const tpPrice = calcTargetPriceByRr(item.p1.price, stopPrice, cfg.tpRr, item.type);
+        if (tpPrice != null) {
+          item.p2.price = tpPrice;
+          item.p3 = { time: item.p1.time, price: stopPrice };
+          return;
+        }
+      }
+      const fallbackPrice = this.series.coordinateToPrice(y1 + Math.max(30, h * 0.08) * (isLong ? -1 : 1));
+      if (fallbackPrice != null) item.p2.price = fallbackPrice;
     }
   }
 
@@ -643,9 +668,10 @@ export class DrawingLayer {
     const item = this.pending;
     delete item.step;
     if (item.type === 'long' || item.type === 'short') {
+      item.pos = sanitizePositionSettings(item.pos, loadPositionDefaults());
       this._sizePosition(item);
-      // Stop starts at the same distance on the other side (1:1 risk/reward); drag it to adjust.
-      item.p3 = { time: item.p1.time, price: item.p1.price - (item.p2.price - item.p1.price) };
+      // If _sizePosition didn't already assign a stop (e.g. manual 2-point drag or % mode), start 1:1.
+      if (!item.p3) item.p3 = { time: item.p1.time, price: item.p1.price - (item.p2.price - item.p1.price) };
     }
     this.items.push(item);
     this.pending = null;
@@ -1110,14 +1136,27 @@ export class DrawingLayer {
         ctx.strokeStyle = '#8E8A82';
         ctx.lineWidth = 1;
         line(left, y1, left + w, y1);
-        const entry = d.p1.price, target = d.p2.price, stop = stopPrice;
-        const pct = (p) => `${p >= entry ? '+' : ''}${fixed(((p - entry) / entry) * 100, 2)}%`;
-        const rr = Math.abs(stop - entry) ? Math.abs(target - entry) / Math.abs(stop - entry) : 0;
         const cx = left + w / 2;
         if (d.labels === false) break; // labels turned off from the drawing's toolbar
-        this._label(ctx, t('draw.target', { price: this.formatPrice(target), pct: pct(target) }), cx, y2 + (y2 < y1 ? -14 : 14), '#34B886');
-        this._label(ctx, t('draw.stop', { price: this.formatPrice(stop), pct: pct(stop) }), cx, y3 + (y3 < y1 ? -14 : 14), '#EC5246');
-        this._label(ctx, t(d.type === 'long' ? 'draw.longRR' : 'draw.shortRR', { rr: fixed(rr, 2) }), cx, y1, '#34373C');
+        const pos = sanitizePositionSettings(d.pos, loadPositionDefaults());
+        const { targetText, centerText, stopText } = formatPositionLabels({
+          side: d.type,
+          entry: d.p1.price,
+          target: d.p2.price,
+          stop: stopPrice,
+          formatPrice: this.formatPrice,
+          pos,
+          labels: {
+            targetLabel: t('draw.ed.target'),
+            stopLabel: t('draw.ed.stop'),
+            sideLabel: d.type === 'long' ? 'Long' : 'Short',
+          },
+        });
+        const targetY = y2 <= y1 ? Math.min(y2 - 14, y1 - 24) : Math.max(y2 + 14, y1 + 24);
+        const stopY = y3 >= y1 ? Math.max(y3 + 14, y1 + 24) : Math.min(y3 - 14, y1 - 24);
+        this._label(ctx, targetText, cx, targetY, '#34B886', 'center', size);
+        this._label(ctx, stopText, cx, stopY, '#EC5246', 'center', size);
+        this._label(ctx, centerText, cx, y1, '#34373C', 'center', size);
         break;
       }
       default: break;

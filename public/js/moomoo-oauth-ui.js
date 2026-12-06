@@ -77,8 +77,7 @@ if (document.readyState === 'loading') {
 
   let moomooConnected = false;
   let statusChecked = false;
-  const origFetch = window.fetch.bind(window);
-  const OrigEventSource = window.EventSource;
+  const origFetch = (...args) => window.fetch(...args);
 
   const MOOMOO_POPULAR = [
     { symbol: 'US.AAPL', name: 'Apple Inc.', type: 'Stock', exchange: 'US' },
@@ -87,41 +86,6 @@ if (document.readyState === 'loading') {
     { symbol: 'US.SPY', name: 'SPDR S&P 500 ETF', type: 'ETF', exchange: 'US' },
     { symbol: 'US.QQQ', name: 'Invesco QQQ', type: 'ETF', exchange: 'US' },
   ];
-
-  window.fetch = (input, init) => {
-    try {
-      const urlStr = typeof input === 'string' ? input : input?.url || '';
-      if (urlStr.includes('/api/yahoo/chart')) {
-        const u = new URL(urlStr, location.origin);
-        const sym = u.searchParams.get('symbol') || '';
-        if (sym.startsWith('MOOMOO:')) {
-          u.pathname = '/api/moomoo-oauth/chart';
-          u.searchParams.set('symbol', sym.slice('MOOMOO:'.length));
-          return origFetch(u.toString(), init);
-        }
-      }
-    } catch {}
-    return origFetch(input, init);
-  };
-
-  if (typeof OrigEventSource === 'function') {
-    window.EventSource = function (url, cfg) {
-      try {
-        const u = new URL(url, location.origin);
-        if (u.pathname === '/api/yahoo/stream') {
-          const syms = (u.searchParams.get('symbols') || '').split(',').map(x => x.trim()).filter(Boolean);
-          const moomooSyms = syms.filter(x => x.startsWith('MOOMOO:')).map(x => x.slice('MOOMOO:'.length));
-          if (moomooSyms.length && moomooSyms.length === syms.length) {
-            u.pathname = '/api/moomoo-oauth/stream';
-            u.searchParams.set('symbols', moomooSyms.join(','));
-            return new OrigEventSource(u.toString(), cfg);
-          }
-        }
-      } catch {}
-      return new OrigEventSource(url, cfg);
-    };
-    window.EventSource.prototype = OrigEventSource.prototype;
-  }
 
   // Clean up MOOMOO:US.AAPL -> AAPL in top bar, chart header, and tab title
   function cleanDisplayText() {
