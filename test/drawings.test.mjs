@@ -640,4 +640,17 @@ ok('the tools are registered', () => {
   assert.equal(TOOLS.arrowDown.points, 1);
 });
 
+ok('touch mode expands line hitTest and handle drag tolerances without affecting mouse precision', () => {
+  const l = makeLayer();
+  const d = place(l, 'trend', { x: 100, y: 400 }, { x: 400, y: 400 });
+  l.select(null);
+  assert.equal(l.hitTest(250, 412), null, 'mouse miss at 12px');
+  assert.equal(l.handleClick({ point: { x: 250, y: 412 }, touch: true }), true, 'touch selects at 12px');
+  assert.equal(l.selectedId, d.id);
+  assert.equal(l.beginDrag(100, 416), false, 'mouse misses handle at 16px');
+  assert.equal(l.beginDrag(100, 416, { touch: true }), true, 'touch grabs handle at 16px');
+  assert.equal(l.drag.handle, 'p1');
+  l.endDrag();
+});
+
 console.log(`drawings: ${n} checks passed`);

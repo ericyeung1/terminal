@@ -17,6 +17,7 @@ import { t } from './i18n.js';
 import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart, multiBase, multiKey, groupMulti, skipsWeekends } from './timeframes.js';
 import { EXCHANGE_SOURCES, isExchangeSource, ExchangeFeed, exchangeMarket, exchangeList, streamExchangeQuotes } from './crypto-exchanges.js';
 import { CryptocapFeed, streamCryptocapQuotes } from './cryptocap.js';
+import { formatMoomooTicker } from './search-normalize.js';
 
 // Any timeframe works (see timeframes.js); these are the ones the app has always had.
 export const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M'].map(tfById);
@@ -28,7 +29,7 @@ export const SOURCES = {
   COINBASE: { name: 'Coinbase', crypto: true },
   ...EXCHANGE_SOURCES,
   CRYPTOCAP: { name: 'CoinMarketCap', crypto: false },
-  YAHOO: { name: 'Yahoo Finance', crypto: false },
+  YAHOO: { name: 'Yahoo', crypto: false },
   MOOMOO: { name: 'Moomoo', crypto: false },
 };
 
@@ -38,14 +39,14 @@ export function parseSymbol(full) {
   return { source: full.slice(0, i).toUpperCase(), ticker: full.slice(i + 1) };
 }
 
-/** Ticker as shown to people, e.g. BTCUSDT.P for a perpetual. */
+/** Ticker as shown to people, e.g. BTCUSDT.P for a perpetual, 00700.HK for HK Moomoo stock. */
 export function displayTicker(full) {
   const { source, ticker } = parseSymbol(full);
-  if (source === 'MOOMOO') return ticker.replace(/^US\./, '');
+  if (source === 'MOOMOO') return formatMoomooTicker(ticker);
   return ticker + (SOURCES[source]?.suffix || '');
 }
 
-export const sourceName = (full) => SOURCES[parseSymbol(full).source]?.name || 'Yahoo Finance';
+export const sourceName = (full) => SOURCES[parseSymbol(full).source]?.name || 'Yahoo';
 export const isCryptoSymbol = (full) => !!SOURCES[parseSymbol(full).source]?.crypto;
 
 /** Seconds to add to UTC so intraday crypto bars show in the viewer's local time. */

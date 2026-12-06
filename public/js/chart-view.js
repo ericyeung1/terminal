@@ -675,27 +675,140 @@ export class ChartView {
     }, true);
 
     // Clicks and drags for drawings are read from the DOM: the chart library drops a second click
-    // within ~500 ms of the first, and dragging a drawing must not pan the chart.
+    // within ~500 ms of the first, prevents synthetic clicks after touchend on mobile, and dragging
+    // a drawing must not pan the chart.
     let down = null;
+    let lastTouchHandledAt = 0;
+    const clampPane = (pt) => pt && ({
+      x: Math.max(0, Math.min(this.chart.timeScale().width(), pt.x)),
+      y: Math.max(0, Math.min(this.chart.panes()[0].getHeight(), pt.y)),
+    });
+    const emitToolStatus = () => {
+      const tool = this.drawings.tool;
+      window.dispatchEvent(new CustomEvent('wickline:tool', {
+        detail: {
+          tool,
+          label: TOOLS[tool]?.label || '',
+          points: TOOLS[tool]?.points || 0,
+          pending: !!this.drawings.pending,
+          step: this.drawings.pending?.step || 0,
+        },
+      }));
+    };
+
+    // Keep Lightweight Charts from stealing single-finger touch gestures while actively placing a drawing.
+    this.chartEl.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      if (this.drawings.tool === 'cursor' || this.replayPick) return;
+      const t0 = e.touches[0];
+      const p = this.paneCoords({ clientX: t0.clientX, clientY: t0.clientY });
+      if (!p) return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+    }, { capture: true, passive: false });
+
     this.chartEl.addEventListener('pointerdown', (e) => {
-      down = { x: e.clientX, y: e.clientY };
+      const isTouch = e.pointerType === 'touch';
+      down = { x: e.clientX, y: e.clientY, touch: isTouch };
       this.dragged = false;
-      if (e.button !== 0) return;
+      if (!isTouch && e.button !== 0) return;
+      if (isTouch && !e.isPrimary) return;
       if (this.alertLineHit(e)?.label) return; // a title click must not begin a co-located drawing drag
       const p = this.paneCoords(e);
       if (!p || this.replayPick) return;
       if (this.beginPaperDrag(p, e)) return;
-      if (!this.drawings.beginDrag(p.x, p.y)) return;
-      this.chart.applyOptions({ handleScroll: false, handleScale: false });
-      const move = (ev) => { const q = this.paneCoords(ev, true); if (q) this.drawings.dragMove(q.x, q.y, ev.shiftKey); };
-      const up = () => {
-        window.removeEventListener('pointermove', move);
-        window.removeEventListener('pointerup', up);
-        this.drawings.endDrag();
-        this.chart.applyOptions({ handleScroll: true, handleScale: true });
-      };
-      window.addEventListener('pointermove', move);
-      window.addEventListener('pointerup', up);
+
+      // Mobile / touch placement: Lightweight Charts calls preventDefault() on touchend (suppressing
+      // synthetic click), so handle both tap-tap and press-drag-release directly via Pointer Events.
+      if (isTouch && this.drawings.tool !== 'cursor') {
+        e.stopPropagation();
+        const pointerId = e.pointerId;
+        const start = { x: e.clientX, y: e.clientY, p };
+        const wasPending = !!this.drawings.pending;
+        const pointsNeeded = TOOLS[this.drawings.tool]?.points || 0;
+        let moved = false;
+        this.chart.applyOptions({ handleScroll: false, handleScale: false });
+        const move = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          const q = clampPane(this.paneCoords(ev, true));
+          if (!q) return;
+          if (!moved && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 12) {
+            moved = true;
+            if (pointsNeeded >= 2 && !this.drawings.pending) {
+              this.drawings.handleClick({ point: start.p, shift: false, touch: true });
+              emitToolStatus();
+            }
+          }
+          if (moved || this.drawings.pending) this.drawings.handleMove({ point: q });
+        };
+        const finish = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          this.chart.applyOptions({ handleScroll: true, handleScale: true });
+          if (ev.type === 'pointercancel') {
+            if (!wasPending && moved && this.drawings.pending) this.drawings.cancel();
+            emitToolStatus();
+            return;
+          }
+          lastTouchHandledAt = Date.now();
+          const q = clampPane(this.paneCoords(ev, true)) || start.p;
+          this.drawings.handleClick({ point: q, shift: false, touch: true });
+          emitToolStatus();
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', finish);
+        window.addEventListener('pointercancel', finish);
+        return;
+      }
+
+      if (this.drawings.beginDrag(p.x, p.y, { touch: isTouch })) {
+        this.chart.applyOptions({ handleScroll: false, handleScale: false });
+        const pointerId = e.pointerId;
+        const move = (ev) => {
+          if (isTouch && ev.pointerId !== pointerId) return;
+          const q = this.paneCoords(ev, true);
+          if (q) this.drawings.dragMove(q.x, q.y, ev.shiftKey);
+        };
+        const up = (ev) => {
+          if (isTouch && ev.pointerId !== pointerId) return;
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+          if (isTouch) lastTouchHandledAt = Date.now();
+          this.drawings.endDrag();
+          this.chart.applyOptions({ handleScroll: true, handleScale: true });
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+        return;
+      }
+
+      // Touch tap in cursor mode (select / deselect drawing or edit alert line when click is suppressed).
+      if (isTouch) {
+        const pointerId = e.pointerId;
+        const start = { x: e.clientX, y: e.clientY };
+        let multi = false;
+        const onSecond = (ev) => { if (ev.pointerType === 'touch' && ev.pointerId !== pointerId) multi = true; };
+        const up = (ev) => {
+          if (ev.pointerId !== pointerId) return;
+          window.removeEventListener('pointerdown', onSecond, true);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+          if (ev.type === 'pointercancel' || multi) return;
+          if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 12) return;
+          lastTouchHandledAt = Date.now();
+          const alert = this.alertLineHit(ev);
+          if (alert) { this.hooks.onEditAlertLine(this, alert.id); return; }
+          const q = this.paneCoords(ev);
+          if (q) this.drawings.handleClick({ point: q, shift: false, touch: true });
+        };
+        window.addEventListener('pointerdown', onSecond, true);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+      }
     }, true);
     this.chartEl.addEventListener('dblclick', (e) => {
       const p = this.paneCoords(e);
@@ -707,14 +820,17 @@ export class ChartView {
       this.openPointEditorFor(this.drawings.selected, { x: e.clientX, y: e.clientY });
     });
     this.chartEl.addEventListener('click', (e) => {
+      if (Date.now() - lastTouchHandledAt < 450) { down = null; return; }
       const start = down;
       down = null;
-      if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return; // a drag
+      const slop = start?.touch ? 14 : 4;
+      if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > slop) return; // a drag
       if (this.dragged) { this.dragged = false; return; }
       if (this.replayPick) { this.pickReplayAt(this.paneCoords(e)); return; }
       const alert = this.alertLineHit(e);
       if (alert) { e.preventDefault(); this.hooks.onEditAlertLine(this, alert.id); return; }
-      this.drawings.handleClick({ point: this.paneCoords(e), shift: e.shiftKey });
+      this.drawings.handleClick({ point: this.paneCoords(e), shift: e.shiftKey, touch: !!start.touch });
+      emitToolStatus();
     }, true);
 
     this.chart.subscribeCrosshairMove((param) => {
@@ -1088,7 +1204,10 @@ export class ChartView {
       price: level, color: def.levelColors?.[k] || THEMES[currentTheme].level,
       lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, axisLabelVisible: false,
     }));
-    if (!def.overlay) first.getPane().setStretchFactor(0.3);
+    if (!def.overlay) {
+      first.getPane().setStretchFactor(0.3);
+      try { c.priceScale('right', paneIndex).applyOptions({ scaleMargins: { top: 0.16, bottom: 0.16 } }); } catch {}
+    }
     entry.fillPrims = (def.fills || []).map((f) => {
       const prim = new BandFill(() => this.fillArrays(entry, f), f);
       first.attachPrimitive(prim);

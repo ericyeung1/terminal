@@ -1,166 +1,305 @@
-
-const _WL_COL_KEY = 'wickline.wlCols';
-const _WL_WIDTH_KEY = 'wickline.wlWidth';
-function _getWlCols() {
-  try {
-    const s = JSON.parse(localStorage.getItem(_WL_COL_KEY) || 'null');
-    if (s && typeof s === 'object') return { last: true, chg: true, ext: true, extChg: true, vol: true, ...s };
-  } catch {}
-  return { last: true, chg: true, ext: true, extChg: true, vol: true };
-}
-function _applyWlCols(cols) {
-  let st = document.getElementById('wl-dyn-cols');
-  if (!st) { st = document.createElement('style'); st.id = 'wl-dyn-cols'; document.head.appendChild(st); }
-  const tracks = ['minmax(0, 1.35fr)'];
-  if (cols.last) tracks.push('minmax(0, 1fr)');
-  if (cols.chg) tracks.push('minmax(0, 0.95fr)');
-  if (cols.ext) tracks.push('minmax(0, 1fr)');
-  if (cols.extChg) tracks.push('minmax(0, 0.95fr)');
-  if (cols.vol) tracks.push('minmax(0, 0.95fr)');
-  const minW = 0;
-  st.textContent = `
-    .wl-hdr, .wl-row { grid-template-columns: ${tracks.join(' ')} !important; min-width: 0 !important; }
-    ${cols.last ? '' : '.wl-h-last, .wl-row .wl-price { display:none !important; }'}
-    ${cols.chg ? '' : '.wl-h-chg, .wl-row .wl-chg { display:none !important; }'}
-    ${cols.ext ? '' : '.wl-h-ext, .wl-row .wl-ext { display:none !important; }'}
-    ${cols.extChg ? '' : '.wl-h-extchg, .wl-row .wl-ext-chg { display:none !important; }'}
-    ${cols.vol ? '' : '.wl-h-vol, .wl-row .wl-vol { display:none !important; }'}
-  `;
-}
-function _initWlSidebarResize(listEl) {
-  if (window.__wlResizeBound) return;
-  const side = document.getElementById('watchlist') || listEl.closest('aside');
-  if (!side) return;
-  window.__wlResizeBound = true;
-  const saved = Number(localStorage.getItem(_WL_WIDTH_KEY) || 0);
-  if (saved >= 220 && saved <= 580) { side.style.width = saved + 'px'; side.style.minWidth = saved + 'px'; side.style.maxWidth = saved + 'px'; document.documentElement.style.setProperty('--side-w', saved + 'px'); }
-  side.style.position = side.style.position || 'relative';
-  const handle = document.createElement('div');
-  handle.title = 'Drag to resize Watchlist';
-  handle.style.display = 'none'; // superseded by .wl-splitter (--wl-w grid resize)
-  handle.addEventListener('mouseenter', () => { handle.style.background = 'rgba(59,130,246,0.45)'; });
-  handle.addEventListener('mouseleave', () => { handle.style.background = 'transparent'; });
-  handle.addEventListener('mousedown', (e) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = side.getBoundingClientRect().width;
-    const onMove = (ev) => {
-      const next = Math.max(220, Math.min(580, Math.round(startW + (startX - ev.clientX))));
-      side.style.width = next + 'px';
-      side.style.minWidth = next + 'px';
-      side.style.maxWidth = next + 'px';
-      document.documentElement.style.setProperty('--side-w', next + 'px');
-      localStorage.setItem(_WL_WIDTH_KEY, String(next));
-      window.dispatchEvent(new Event('resize'));
-    };
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  });
-  side.appendChild(handle);
-}
-function _openWlColPicker(btn) {
-  document.querySelectorAll('.wl-col-pop').forEach((n) => n.remove());
-  const cols = _getWlCols();
-  const pop = document.createElement('div');
-  pop.className = 'wl-col-pop';
-  pop.style.cssText = 'position:fixed;z-index:99999;background:#161b22;color:#e6edf3;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:8px 10px;box-shadow:0 10px 28px rgba(0,0,0,0.55);font-size:12px;min-width:150px;';
-  const defs = [['last','Last (RTH)'], ['chg','Chg %'], ['ext','Ext Price'], ['extChg','Ext %'], ['vol','Volume']];
-  pop.innerHTML = '<div style="font-weight:600;margin-bottom:6px;color:#94a3b8;font-size:11.5px;">Watchlist Columns</div>' +
-    defs.map(([k, lbl]) => `<label style="display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer;"><input type="checkbox" data-col="${k}" ${cols[k] ? 'checked' : ''}><span>${lbl}</span></label>`).join('');
-  document.body.appendChild(pop);
-  const r = btn.getBoundingClientRect();
-  pop.style.top = (r.bottom + 4) + 'px';
-  pop.style.left = Math.max(8, Math.min(r.left - 110, window.innerWidth - 170)) + 'px';
-  pop.addEventListener('change', (ev) => {
-    const k = ev.target?.dataset?.col;
-    if (!k) return;
-    cols[k] = !!ev.target.checked;
-    localStorage.setItem(_WL_COL_KEY, JSON.stringify(cols));
-    _applyWlCols(cols);
-  });
-  const close = (ev) => { if (!pop.contains(ev.target) && ev.target !== btn) { pop.remove(); window.removeEventListener('mousedown', close, true); } };
-  setTimeout(() => window.addEventListener('mousedown', close, true), 0);
-}
-if (typeof document !== 'undefined') _applyWlCols(_getWlCols());
-
-
-if (typeof document !== 'undefined' && !document.getElementById('wl-tv-cols-style')) {
-  const st = document.createElement('style');
-  st.id = 'wl-tv-cols-style';
-  st.textContent = `
-    .wl-cols { display:none !important; }
-    #wl-list, .wl-list { overflow-x:hidden !important; }
-    .wl-hdr, .wl-row {
-      display:grid !important;
-      grid-template-columns: minmax(54px, 1fr) 46px 44px 46px 42px 44px !important;
-      align-items:center;
-      gap:2px !important;
-    min-width: 0 !important;
-    padding:3px 6px !important;
-      position:relative;
-    }
-    .wl-hdr {
-      font-size:10.5px;
-      color:rgba(230,237,243,0.55);
-      border-bottom:1px solid rgba(255,255,255,0.08);
-      position:sticky;
-      top:0;
-      background:var(--panel, #0d1117);
-      z-index:3;
-      user-select:none;
-    }
-    .wl-hdr span:not(:first-child),
-    .wl-row .wl-price, .wl-row .wl-chg, .wl-row .wl-ext, .wl-row .wl-ext-chg, .wl-row .wl-vol {
-      text-align:right;
-      font-variant-numeric:tabular-nums;
-      font-size:11.5px;
-      white-space:nowrap;
-    }
-    .wl-row .wl-sym { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .wl-row .wl-grip { display:none !important; }
-    .wl-row .wl-del, .wl-row .wl-star { position:absolute; right:4px; top:50%; transform:translateY(-50%); background:#161b22; z-index:2; }
-    .wl-row .wl-ext { color:#cbd5e1; }
-    .wl-row .wl-ext-chg.up { color:#26a69a; }
-    .wl-row .wl-ext-chg.down { color:#ef5350; }
-    .wl-row .wl-vol { color:rgba(230,237,243,0.65); }
-  `;
-  document.head.appendChild(st);
-}
-function _fmtWlVol(v) {
-  if (!Number.isFinite(v) || v <= 0) return '—';
-  if (v >= 1e9) return (v / 1e9).toFixed(2) + 'B';
-  if (v >= 1e6) return (v / 1e6).toFixed(2) + 'M';
-  if (v >= 1e3) return (v / 1e3).toFixed(1) + 'K';
-  return String(Math.round(v));
-}
-
-// A live-updating list of symbols with last price and change (used by the watchlist and Markets).
-// The watchlist's version also has sections (named groups that collapse) and drag-to-reorder.
+// A live-updating list of symbols with last price, change, extended hours, and volume.
+// Used by the Watchlist (with sections, inline filter, sorting, drag-to-reorder, progressive
+// responsive columns, magnetic splitter resize, density toggle, and row context menu).
 
 import { QuoteStream, displayTicker, sourceName } from './datafeed.js';
 import { esc, formatNumber, smartDecimals, fixed } from './util.js';
 import { t } from './i18n.js';
+import {
+  WL_LIMITS,
+  WL_PRESETS,
+  DEFAULT_WL_PREFS,
+  widthTier,
+  tierLabel,
+  snapWidth,
+  normalizePrefs,
+  resolveColumns,
+  buildGridTracks,
+  clampColWidth,
+  effectiveColWidths,
+  minWidthForColumns,
+  nextSortState,
+  countSectionSymbols,
+  filterWatchlistItems,
+  sortWatchlistItems,
+} from './watchlist-layout.js';
+
+const _WL_PREFS_KEY = 'wickline.wlPrefs.v3';
+const _WL_WIDTH_KEY = 'wl.width';
+const _WL_WIDTH_VER_KEY = 'wl.width.v8';
 
 const ICON_STAR = '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="currentColor"/></svg>';
 const ICON_ARROW = '<svg viewBox="0 0 24 24" width="12" height="12"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const DRAG_START = 5; // pixels the pointer moves before a press becomes a drag
+const DRAG_START = 5;
+
+function _loadWlPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_WL_PREFS_KEY) || 'null');
+    if (raw && typeof raw === 'object') return normalizePrefs(raw);
+  } catch {}
+  return normalizePrefs(DEFAULT_WL_PREFS);
+}
+
+function _saveWlPrefs(prefs) {
+  const norm = normalizePrefs(prefs);
+  try { localStorage.setItem(_WL_PREFS_KEY, JSON.stringify(norm)); } catch {}
+  return norm;
+}
+
+function _currentWlWidth() {
+  const wl = typeof document !== 'undefined' ? document.querySelector('.watchlist') : null;
+  if (wl) {
+    const rect = wl.getBoundingClientRect();
+    if (rect.width > 0) return Math.round(rect.width);
+  }
+  const saved = Number(typeof localStorage !== 'undefined' ? localStorage.getItem(_WL_WIDTH_KEY) : 0);
+  if (Number.isFinite(saved) && saved >= WL_LIMITS.min && saved <= WL_LIMITS.max) return Math.round(saved);
+  return WL_LIMITS.defaultWidth;
+}
+
+let _lastOpenWidth = WL_LIMITS.defaultWidth;
+let _resizeRaf = 0;
+function _scheduleWindowResize() {
+  if (_resizeRaf || typeof requestAnimationFrame !== 'function') return;
+  _resizeRaf = requestAnimationFrame(() => {
+    _resizeRaf = 0;
+    window.dispatchEvent(new Event('resize'));
+  });
+}
+
+function _setWlWidth(px, { persist = true, immediateResize = false } = {}) {
+  const next = Math.max(WL_LIMITS.min, Math.min(WL_LIMITS.max, Math.round(px)));
+  _lastOpenWidth = next;
+  document.documentElement.style.setProperty('--wl-w', `${next}px`);
+  if (persist) {
+    try { localStorage.setItem(_WL_WIDTH_KEY, String(next)); } catch {}
+  }
+  _applyWlLayout(next);
+  if (immediateResize) window.dispatchEvent(new Event('resize'));
+  else _scheduleWindowResize();
+  return next;
+}
+
+function _applyWlLayout(widthOverride) {
+  if (typeof document === 'undefined') return;
+  const prefs = _loadWlPrefs();
+  const width = Number.isFinite(widthOverride) ? widthOverride : _currentWlWidth();
+  const resolved = resolveColumns(width, prefs);
+  const wl = document.querySelector('.watchlist');
+  if (wl) {
+    wl.dataset.wlTier = resolved.tier;
+    wl.dataset.wlDensity = resolved.density;
+    wl.dataset.wlMode = resolved.mode;
+    wl.dataset.wlInlineExt = resolved.showInlineExt ? '1' : '0';
+  }
+
+  let st = document.getElementById('wl-dyn-cols');
+  if (!st) {
+    st = document.createElement('style');
+    st.id = 'wl-dyn-cols';
+    document.head.appendChild(st);
+  }
+
+  const tracks = buildGridTracks(resolved, prefs.colWidths);
+
+  st.textContent = `
+    #wl-rows .wl-hdr, #wl-rows .wl-row { grid-template-columns: ${tracks.join(' ')} !important; min-width: 0 !important; }
+    ${resolved.last ? '' : '#wl-rows .wl-h-last-cell, #wl-rows .wl-row .wl-price { display:none !important; }'}
+    ${resolved.chg ? '' : '#wl-rows .wl-h-chg-cell, #wl-rows .wl-row .wl-chg { display:none !important; }'}
+    ${resolved.ext ? '' : '#wl-rows .wl-h-ext-cell, #wl-rows .wl-row .wl-ext { display:none !important; }'}
+    ${resolved.extChg ? '' : '#wl-rows .wl-h-extchg-cell, #wl-rows .wl-row .wl-ext-chg { display:none !important; }'}
+    ${resolved.vol ? '' : '#wl-rows .wl-h-vol-cell, #wl-rows .wl-row .wl-vol { display:none !important; }'}
+  `;
+}
+
+export function openWlColPicker(btn) {
+  const existing = document.querySelector('.wl-col-pop');
+  if (existing) {
+    const sameAnchor = existing._anchor === btn;
+    existing.remove();
+    if (sameAnchor) return;
+  }
+
+  const pop = document.createElement('div');
+  pop.className = 'wl-col-pop';
+  pop._anchor = btn;
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', 'Watchlist columns and sizing');
+
+  const renderPop = () => {
+    const prefs = _loadWlPrefs();
+    const curW = _currentWlWidth();
+    const resolved = resolveColumns(curW, prefs);
+    const activePreset = WL_PRESETS.find((p) => Math.abs(curW - p.width) <= 12)?.id || '';
+    const colDefs = [
+      ['last', 'Last (RTH)'],
+      ['chg', 'Chg %'],
+      ['ext', 'Ext Price'],
+      ['extChg', 'Ext %'],
+      ['vol', 'Volume'],
+    ];
+    pop.innerHTML = `
+      <div class="wl-pop-section">
+        <div class="wl-pop-title">Panel Width <span class="wl-pop-meta">${curW}px · ${tierLabel(resolved.tier)}</span></div>
+        <div class="wl-seg" role="group" aria-label="Panel width presets">
+          ${WL_PRESETS.map((p) => `<button type="button" class="wl-seg-btn${activePreset === p.id ? ' on' : ''}" data-preset="${p.id}">${p.label}</button>`).join('')}
+        </div>
+      </div>
+      <div class="wl-pop-row">
+        <div class="wl-pop-section">
+          <div class="wl-pop-title">Columns Mode</div>
+          <div class="wl-seg" role="group" aria-label="Columns mode">
+            <button type="button" class="wl-seg-btn${prefs.mode === 'auto' ? ' on' : ''}" data-mode="auto">Auto</button>
+            <button type="button" class="wl-seg-btn${prefs.mode === 'manual' ? ' on' : ''}" data-mode="manual">Custom</button>
+          </div>
+        </div>
+        <div class="wl-pop-section">
+          <div class="wl-pop-title">Row Density</div>
+          <div class="wl-seg" role="group" aria-label="Row density">
+            <button type="button" class="wl-seg-btn${prefs.density === 'default' ? ' on' : ''}" data-density="default">Default</button>
+            <button type="button" class="wl-seg-btn${prefs.density === 'compact' ? ' on' : ''}" data-density="compact">Compact</button>
+          </div>
+        </div>
+      </div>
+      <div class="wl-pop-section">
+        <div class="wl-pop-title">
+          <span>Visible Columns${prefs.mode === 'auto' ? ' <span class="wl-pop-meta">auto</span>' : ''}</span>
+          ${Object.keys(prefs.colWidths || {}).length ? '<button type="button" class="wl-pop-reset" data-reset-cols="1">Reset widths</button>' : ''}
+        </div>
+        <div class="wl-pop-checks">
+          ${colDefs.map(([k, lbl]) => `<label class="wl-pop-check"><input type="checkbox" data-col="${k}" ${resolved[k] ? 'checked' : ''}><span>${lbl}</span></label>`).join('')}
+          <label class="wl-pop-check wl-pop-check-sep"><input type="checkbox" data-inline-ext="1" ${prefs.inlineExt ? 'checked' : ''}><span>Inline Ext hours</span></label>
+        </div>
+      </div>
+    `;
+  };
+
+  renderPop();
+  document.body.appendChild(pop);
+
+  const r = btn.getBoundingClientRect();
+  const popW = Math.max(256, pop.offsetWidth || 256);
+  pop.style.top = `${Math.min(r.bottom + 6, window.innerHeight - (pop.offsetHeight || 280) - 8)}px`;
+  pop.style.left = `${Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8))}px`;
+
+  pop.addEventListener('click', (ev) => {
+    const presetBtn = ev.target.closest('[data-preset]');
+    if (presetBtn) {
+      const p = WL_PRESETS.find((x) => x.id === presetBtn.dataset.preset);
+      if (p) {
+        document.body.classList.remove('wl-closed');
+        document.getElementById('wl-btn')?.classList.add('on');
+        _setWlWidth(p.width, { persist: true, immediateResize: true });
+        renderPop();
+      }
+      return;
+    }
+    const modeBtn = ev.target.closest('[data-mode]');
+    if (modeBtn) {
+      const prefs = _loadWlPrefs();
+      const nextMode = modeBtn.dataset.mode === 'manual' ? 'manual' : 'auto';
+      if (nextMode === 'manual' && prefs.mode === 'auto') {
+        const cur = resolveColumns(_currentWlWidth(), prefs);
+        prefs.cols = { last: cur.last, chg: cur.chg, ext: cur.ext, extChg: cur.extChg, vol: cur.vol };
+      }
+      prefs.mode = nextMode;
+      _saveWlPrefs(prefs);
+      _applyWlLayout();
+      renderPop();
+      return;
+    }
+    const resetColsBtn = ev.target.closest('[data-reset-cols]');
+    if (resetColsBtn) {
+      const prefs = _loadWlPrefs();
+      prefs.colWidths = {};
+      _saveWlPrefs(prefs);
+      _applyWlLayout();
+      renderPop();
+      return;
+    }
+    const densBtn = ev.target.closest('[data-density]');
+    if (densBtn) {
+      const prefs = _loadWlPrefs();
+      prefs.density = densBtn.dataset.density === 'compact' ? 'compact' : 'default';
+      _saveWlPrefs(prefs);
+      _applyWlLayout();
+      renderPop();
+    }
+  });
+
+  pop.addEventListener('change', (ev) => {
+    const input = ev.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    const prefs = _loadWlPrefs();
+    if (input.dataset.inlineExt) {
+      prefs.inlineExt = input.checked;
+      _saveWlPrefs(prefs);
+      _applyWlLayout();
+      renderPop();
+      return;
+    }
+    const k = input.dataset.col;
+    if (!k) return;
+    if (prefs.mode === 'auto') {
+      const cur = resolveColumns(_currentWlWidth(), prefs);
+      prefs.cols = { last: cur.last, chg: cur.chg, ext: cur.ext, extChg: cur.extChg, vol: cur.vol };
+      prefs.mode = 'manual';
+    }
+    prefs.cols[k] = input.checked;
+    _saveWlPrefs(prefs);
+    _applyWlLayout();
+    const minNeeded = minWidthForColumns(prefs.cols, prefs.colWidths);
+    if (window.innerWidth > 900 && _currentWlWidth() < minNeeded) {
+      _setWlWidth(minNeeded, { persist: true, immediateResize: true });
+    }
+    renderPop();
+  });
+
+  const close = (ev) => {
+    if (!pop.contains(ev.target) && !btn.contains(ev.target)) {
+      pop.remove();
+      window.removeEventListener('mousedown', close, true);
+      window.removeEventListener('keydown', onKey, true);
+    }
+  };
+  const onKey = (ev) => {
+    if (ev.key === 'Escape') {
+      pop.remove();
+      window.removeEventListener('mousedown', close, true);
+      window.removeEventListener('keydown', onKey, true);
+    }
+  };
+  setTimeout(() => {
+    window.addEventListener('mousedown', close, true);
+    window.addEventListener('keydown', onKey, true);
+  }, 0);
+}
+
+function _fmtWlVol(v) {
+  if (!Number.isFinite(v) || v <= 0) return '—';
+  if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+  return String(Math.round(v));
+}
+
+function _closeRowContextMenu() {
+  document.querySelectorAll('.wl-ctx-menu').forEach((n) => n.remove());
+}
 
 export class QuoteList {
   /**
-   * opts: onSelect(full), onRemove(full) → shows ×, onStar(full) + isStarred(full) → shows ☆,
-   *       empty: text when the list is empty,
-   *       onMove(from, to): rows can be dragged; the entry at index `from` goes before the one at `to`,
-   *       sections: { onToggle(name), onRename(name, newName), onRemove(name) } for section rows.
+   * opts: onSelect(full), onRemove(full), onAlert(full), onCopy(full),
+   *       onStar(full) + isStarred(full), empty, onMove(from, to),
+   *       sections: { onToggle(name), onRename(name, newName), onRemove(name), onAdd(name) }
    */
   constructor(el, opts) {
     this.el = el;
     this.opts = opts;
     this.items = [];
     this.active = null;
+    this.filter = '';
+    this.sort = { col: null, dir: null };
     this.quotes = new Map();
     this._replayClock = window.__wicklineReplayClock || 0;
     this._replayTimer = null;
@@ -168,6 +307,7 @@ export class QuoteList {
       if (this._replayClock > 0) return;
       this.onQuote(full, q);
     }, { useCredits: !!opts.useCredits });
+
     window.addEventListener('wickline-replay-change', (e) => {
       const clock = Number(e?.detail?.clock || 0);
       this._replayClock = clock;
@@ -180,17 +320,33 @@ export class QuoteList {
         if (syms.length) this.stream.setSymbols(syms);
       }
     });
+
     el.addEventListener('click', (e) => {
       const cfg = e.target.closest('.wl-col-cfg');
-      if (cfg) { e.stopPropagation(); _openWlColPicker(cfg); return; }
-      if (this.dragged) return; // the click that ends a drag
+      if (cfg) { e.stopPropagation(); openWlColPicker(cfg); return; }
+
+      const sortBtn = e.target.closest('.wl-sort-btn');
+      if (sortBtn) {
+        e.stopPropagation();
+        this.sort = nextSortState(this.sort, sortBtn.dataset.sort);
+        this.render();
+        return;
+      }
+
+      if (this.dragged) return;
       const sec = e.target.closest('.wl-sec');
       if (sec) {
         if (e.target.closest('input')) return;
+        if (e.target.closest('.wl-sec-add')) {
+          e.stopPropagation();
+          this.opts.sections?.onAdd?.(sec.dataset.sec);
+          return;
+        }
         if (e.target.closest('.wl-sec-del')) this.opts.sections?.onRemove(sec.dataset.sec);
         else this.opts.sections?.onToggle(sec.dataset.sec);
         return;
       }
+
       const row = e.target.closest('.wl-row');
       if (!row) return;
       if (e.target.closest('.wl-del')) { this.opts.onRemove?.(row.dataset.sym); return; }
@@ -203,11 +359,112 @@ export class QuoteList {
         window.dispatchEvent(new Event('resize'));
       }
     });
+
+    el.addEventListener('contextmenu', (e) => {
+      const row = e.target.closest('.wl-row');
+      if (!row || (!this.opts.onRemove && !this.opts.onAlert && !this.opts.onCopy)) return;
+      e.preventDefault();
+      this._openContextMenu(row.dataset.sym, e.clientX, e.clientY);
+    });
+
     el.addEventListener('dblclick', (e) => {
+      const resizer = e.target.closest('.wl-col-resizer');
+      if (resizer) {
+        e.stopPropagation();
+        const col = resizer.dataset.resizeCol;
+        const prefs = _loadWlPrefs();
+        if (prefs.colWidths && col in prefs.colWidths) {
+          delete prefs.colWidths[col];
+          _saveWlPrefs(prefs);
+          _applyWlLayout();
+        }
+        return;
+      }
       const name = e.target.closest('.wl-sec-name');
       if (name) this.editSection(name.closest('.wl-sec').dataset.sec);
     });
+    this._enableColResize();
     if (opts.onMove) this.enableDrag();
+  }
+
+  _enableColResize() {
+    this.el.addEventListener('pointerdown', (e) => {
+      const resizer = e.target.closest('.wl-col-resizer');
+      if (!resizer || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const col = resizer.dataset.resizeCol;
+      if (!col) return;
+      const prefs = _loadWlPrefs();
+      const resolved = resolveColumns(_currentWlWidth(), prefs);
+      const startW = effectiveColWidths(resolved, prefs.colWidths)[col] || 60;
+      const startX = e.clientX;
+      resizer.classList.add('dragging');
+      document.body.classList.add('wl-resizing');
+      try { resizer.setPointerCapture(e.pointerId); } catch {}
+
+      const onMove = (ev) => {
+        const nextW = clampColWidth(col, startW + (ev.clientX - startX));
+        const cur = _loadWlPrefs();
+        cur.colWidths = { ...(cur.colWidths || {}), [col]: nextW };
+        _saveWlPrefs(cur);
+        _applyWlLayout();
+      };
+      const onUp = () => {
+        resizer.classList.remove('dragging');
+        document.body.classList.remove('wl-resizing');
+        resizer.removeEventListener('pointermove', onMove);
+        resizer.removeEventListener('pointerup', onUp);
+        resizer.removeEventListener('pointercancel', onUp);
+      };
+      resizer.addEventListener('pointermove', onMove);
+      resizer.addEventListener('pointerup', onUp);
+      resizer.addEventListener('pointercancel', onUp);
+    });
+  }
+
+  _openContextMenu(full, x, y) {
+    _closeRowContextMenu();
+    const menu = document.createElement('div');
+    menu.className = 'wl-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    const ticker = displayTicker(full);
+    const actions = [];
+    if (this.opts.onAlert) actions.push({ id: 'alert', label: `Create alert on ${ticker}` });
+    if (this.opts.onCopy) actions.push({ id: 'copy', label: `Copy ticker (${ticker})` });
+    if (this.opts.onRemove) actions.push({ id: 'remove', label: `Remove ${ticker}`, danger: true });
+    menu.innerHTML = actions.map((a) => `<button type="button" role="menuitem" class="wl-ctx-item${a.danger ? ' danger' : ''}" data-act="${a.id}">${esc(a.label)}</button>`).join('');
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 180;
+    const mh = menu.offsetHeight || 110;
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - mw - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - mh - 8))}px`;
+
+    const dismiss = () => {
+      menu.remove();
+      window.removeEventListener('mousedown', onOutside, true);
+      window.removeEventListener('keydown', onEsc, true);
+    };
+    const onOutside = (ev) => { if (!menu.contains(ev.target)) dismiss(); };
+    const onEsc = (ev) => { if (ev.key === 'Escape') dismiss(); };
+    menu.addEventListener('click', (ev) => {
+      const item = ev.target.closest('[data-act]');
+      if (!item) return;
+      const act = item.dataset.act;
+      dismiss();
+      if (act === 'alert') this.opts.onAlert?.(full);
+      else if (act === 'copy') this.opts.onCopy?.(full);
+      else if (act === 'remove') this.opts.onRemove?.(full);
+    });
+    setTimeout(() => {
+      window.addEventListener('mousedown', onOutside, true);
+      window.addEventListener('keydown', onEsc, true);
+    }, 0);
+  }
+
+  setFilter(query) {
+    this.filter = String(query ?? '');
+    this.render();
   }
 
   /** items: [{ full, name?, price?, change?, precision? } or { section, collapsed }] */
@@ -235,7 +492,6 @@ export class QuoteList {
     if (!b) {
       b = document.createElement('div');
       b.className = 'wl-replay-badge';
-      b.style.cssText = 'font-size:11.5px;font-weight:600;color:#f59e0b;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:4px;padding:3px 8px;margin:4px 6px;display:flex;justify-content:space-between;align-items:center;';
       this.el.prepend(b);
     }
     const d = new Date(clock * 1000).toISOString().slice(0, 10);
@@ -254,46 +510,97 @@ export class QuoteList {
       for (const full of syms) {
         const q = data[full];
         if (q && Number.isFinite(q.price)) {
-          this.onQuote(full, { price: q.price, change: q.change, extPrice: q.extPrice ?? null, extChange: q.extChange ?? null, volume: q.volume ?? null });
+          this.onQuote(full, {
+            price: q.price,
+            change: q.change,
+            extPrice: q.extPrice ?? null,
+            extChange: q.extChange ?? null,
+            volume: q.volume ?? null,
+          });
         }
       }
     } catch {}
   }
-
 
   setActive(full) {
     this.active = full;
     this.el.querySelectorAll('.wl-row').forEach((r) => r.classList.toggle('active', r.dataset.sym === full));
   }
 
+  _sortIndicator(col) {
+    if (this.sort.col !== col) return '';
+    return this.sort.dir === 'asc' ? ' <i class="wl-sort-arrow" aria-hidden="true">▲</i>' : ' <i class="wl-sort-arrow" aria-hidden="true">▼</i>';
+  }
+
   render() {
     const { onRemove, onStar } = this.opts;
     const scroll = this.el.scrollTop;
-    let hidden = false; // inside a collapsed section
-    const hdr = this.items.length ? '<div class="wl-hdr"><span class="wl-h-sym" style="display:flex;align-items:center;gap:4px;">Symbol <button type="button" class="wl-col-cfg" title="Customize columns" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:12px;padding:0 2px;line-height:1;">⚙</button></span><span class="wl-h-num wl-h-last">Last</span><span class="wl-h-num wl-h-chg">Chg%</span><span class="wl-h-num wl-h-ext">Ext</span><span class="wl-h-num wl-h-extchg">Ext%</span><span class="wl-h-num wl-h-vol">Vol</span></div>' : '';
-    this.el.innerHTML = hdr + this.items.map((it, i) => {
+    const isFiltering = this.filter.trim().length > 0;
+    const filtered = filterWatchlistItems(this.items, this.filter, (it) => ({
+      ticker: displayTicker(it.full),
+      name: it.name || '',
+      source: sourceName(it.full),
+    }));
+    const visible = sortWatchlistItems(filtered, this.quotes, this.sort, displayTicker);
+    const secCounts = countSectionSymbols(visible);
+
+    const colCell = (cellCls, btnCls, col, label) => {
+      const active = this.sort.col === col;
+      const ariaSort = active ? (this.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
+      return `<div class="wl-h-cell ${cellCls}">
+        <button type="button" class="wl-sort-btn ${btnCls}${active ? ' sorted' : ''}" data-sort="${col}" aria-sort="${ariaSort}" title="Sort by ${label}">${label}${this._sortIndicator(col)}</button>
+        <span class="wl-col-resizer" data-resize-col="${col}" title="Drag to adjust ${label} width; double-click to reset" aria-hidden="true"></span>
+      </div>`;
+    };
+
+    const hdr = this.items.length
+      ? `<div class="wl-hdr" role="row">
+          ${colCell('wl-h-sym-cell', 'wl-h-sym', 'sym', 'Symbol')}
+          ${colCell('wl-h-last-cell', 'wl-h-num wl-h-last', 'last', 'Last')}
+          ${colCell('wl-h-chg-cell', 'wl-h-num wl-h-chg', 'chg', 'Chg%')}
+          ${colCell('wl-h-ext-cell', 'wl-h-num wl-h-ext', 'ext', 'Ext')}
+          ${colCell('wl-h-extchg-cell', 'wl-h-num wl-h-extchg', 'extChg', 'Ext%')}
+          ${colCell('wl-h-vol-cell', 'wl-h-num wl-h-vol', 'vol', 'Vol')}
+          <span class="wl-h-act" aria-hidden="true"></span>
+        </div>`
+      : '';
+
+    let hidden = false;
+    const rowsHtml = visible.map((it) => {
+      const idx = it.origIndex ?? 0;
       if (it.section != null) {
-        hidden = !!it.collapsed;
-        return `<div class="wl-sec${it.collapsed ? ' closed' : ''}" data-i="${i}" data-sec="${esc(it.section)}">
-          <button class="wl-sec-toggle" title="${esc(t('wl.collapse'))}" aria-label="${esc(t('wl.collapse'))}" aria-expanded="${!it.collapsed}">${ICON_ARROW}</button>
+        hidden = !isFiltering && !!it.collapsed;
+        const cnt = secCounts.get(it.section) ?? 0;
+        return `<div class="wl-sec${hidden ? ' closed' : ''}" data-i="${idx}" data-sec="${esc(it.section)}">
+          <button type="button" class="wl-sec-toggle" title="${esc(t('wl.collapse'))}" aria-label="${esc(t('wl.collapse'))}" aria-expanded="${!hidden}">${ICON_ARROW}</button>
           <span class="wl-sec-name" title="${esc(t('wl.renameHint'))}">${esc(it.section)}</span>
-          <button class="wl-sec-del" title="${esc(t('wl.deleteSection'))}" aria-label="${esc(t('wl.deleteSection'))}">×</button>
+          <span class="wl-sec-cnt" aria-label="${cnt} symbols">${cnt}</span>
+          ${this.opts.sections?.onAdd ? `<button type="button" class="wl-sec-add" title="Add symbol to ${esc(it.section)}" aria-label="Add symbol to ${esc(it.section)}">+</button>` : ''}
+          <button type="button" class="wl-sec-del" title="${esc(t('wl.deleteSection'))}" aria-label="${esc(t('wl.deleteSection'))}">×</button>
         </div>`;
       }
       return `
-      <div class="wl-row${it.full === this.active ? ' active' : ''}" data-i="${i}" data-sym="${esc(it.full)}" title="${esc(it.name || '')}"${hidden ? ' hidden' : ''}>
+      <div class="wl-row${it.full === this.active ? ' active' : ''}" data-i="${idx}" data-sym="${esc(it.full)}" title="${esc(it.name || displayTicker(it.full))}"${hidden ? ' hidden' : ''}>
         ${this.opts.onMove ? '<span class="wl-grip" aria-hidden="true"></span>' : ''}
         <span class="wl-sym"><b>${esc(displayTicker(it.full))}</b><small>${esc(it.name || sourceName(it.full))}</small></span>
-        <span class="wl-price">—</span>
-        <span class="wl-chg">—</span>
+        <span class="wl-price"><span class="wl-val">—</span><small class="wl-sub-ext" hidden></small></span>
+        <span class="wl-chg"><span class="wl-val">—</span><small class="wl-sub-ext" hidden></small></span>
         <span class="wl-ext">—</span>
         <span class="wl-ext-chg">—</span>
         <span class="wl-vol">—</span>
-        ${onRemove ? `<button class="wl-del" title="${t('common.remove')}" aria-label="${t('common.remove')}">×</button>` : ''}
-        ${onStar ? `<button class="wl-star" title="${t('mk.watchToggleTitle')}" aria-label="${t('mk.watchToggleAria')}">${ICON_STAR}</button>` : ''}
+        <span class="wl-act">
+          ${onRemove ? `<button type="button" class="wl-del" title="${t('common.remove')}" aria-label="${t('common.remove')}">×</button>` : ''}
+          ${onStar ? `<button type="button" class="wl-star" title="${t('mk.watchToggleTitle')}" aria-label="${t('mk.watchToggleAria')}">${ICON_STAR}</button>` : ''}
+        </span>
       </div>`;
-    }).join('') || `<div class="wl-empty">${esc(this.opts.empty || t('mk.nothingHere'))}</div>`;
+    }).join('');
+
+    const emptyMsg = isFiltering
+      ? `No symbols matching "${this.filter.trim()}"`
+      : (this.opts.empty || t('mk.nothingHere'));
+    this.el.innerHTML = hdr + (rowsHtml || `<div class="wl-empty">${esc(emptyMsg)}</div>`);
     this.el.scrollTop = scroll;
+    if (this._replayClock > 0) this._syncReplayBadge(this._replayClock);
     for (const [full, q] of this.quotes) this.paint(full, q, false);
     this.refreshStars();
   }
@@ -319,7 +626,7 @@ export class QuoteList {
       else this.render();
     };
     input.addEventListener('keydown', (e) => {
-      e.stopPropagation(); // typing a name mustn't trigger the chart's shortcuts
+      e.stopPropagation();
       if (e.key === 'Enter') finish(true);
       if (e.key === 'Escape') finish(false);
     });
@@ -327,13 +634,12 @@ export class QuoteList {
   }
 
   // --- drag to reorder ---------------------------------------------------------
-  // Mouse: press a row (or a section's header) and move. Touch: the grip at the row's left edge,
-  // so a finger can still scroll the list.
   enableDrag() {
     const el = this.el;
     let drag = null;
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || e.target.closest('button, input')) return;
+      if (this.filter.trim() || this.sort.col) return; // keep manual order intact while sorted/filtered
       const row = e.target.closest('.wl-row, .wl-sec');
       if (!row || (e.pointerType === 'touch' && !e.target.closest('.wl-grip'))) return;
       drag = { row, id: e.pointerId, y: e.clientY, on: false, to: null };
@@ -343,7 +649,7 @@ export class QuoteList {
       if (!drag.on) {
         if (Math.abs(e.clientY - drag.y) < DRAG_START) return;
         drag.on = true;
-        try { el.setPointerCapture(e.pointerId); } catch { /* a synthetic pointer */ }
+        try { el.setPointerCapture(e.pointerId); } catch {}
         drag.row.classList.add('dragging');
         el.classList.add('wl-dragging');
       }
@@ -362,7 +668,7 @@ export class QuoteList {
       d.row.classList.remove('dragging');
       el.classList.remove('wl-dragging');
       this.showDrop(null);
-      this.dragged = true; // swallow the click that follows
+      this.dragged = true;
       setTimeout(() => { this.dragged = false; }, 0);
       if (e.type === 'pointerup' && d.to != null) this.opts.onMove(Number(d.row.dataset.i), d.to);
     };
@@ -370,10 +676,6 @@ export class QuoteList {
     el.addEventListener('pointercancel', end);
   }
 
-  /**
-   * Where a drop at height y goes: the index of the visible row below the pointer's half-way mark.
-   * A section only lands between sections (or at the end), so the line shows where it really goes.
-   */
   dropIndex(y, section = false) {
     let to = this.items.length;
     for (const row of this.el.querySelectorAll('.wl-row:not([hidden]), .wl-sec')) {
@@ -396,7 +698,7 @@ export class QuoteList {
     const last = rows[rows.length - 1];
     this.dropLine.hidden = false;
     const y = below ? below.offsetTop - 1 : last ? last.offsetTop + last.offsetHeight - 2 : 0;
-    this.dropLine.style.top = `${Math.max(0, y)}px`; // at the very top, keep it inside the list
+    this.dropLine.style.top = `${Math.max(0, y)}px`;
   }
 
   refreshStars() {
@@ -416,23 +718,58 @@ export class QuoteList {
   paint(full, q, flash, extFlash = false) {
     const row = this.el.querySelector(`.wl-row[data-sym="${CSS.escape(full)}"]`);
     if (!row) return;
-    const price = row.querySelector('.wl-price');
-    const chg = row.querySelector('.wl-chg');
-    price.textContent = formatNumber(q.price, q.precision ?? smartDecimals(q.price));
+    const priceWrap = row.querySelector('.wl-price');
+    const chgWrap = row.querySelector('.wl-chg');
+    const priceVal = priceWrap?.querySelector('.wl-val') || priceWrap;
+    const chgVal = chgWrap?.querySelector('.wl-val') || chgWrap;
+    const priceSub = priceWrap?.querySelector('.wl-sub-ext');
+    const chgSub = chgWrap?.querySelector('.wl-sub-ext');
+
+    const prec = q.precision ?? smartDecimals(q.price);
+    if (priceVal) priceVal.textContent = Number.isFinite(q.price) ? formatNumber(q.price, prec) : '—';
+
     if (q.change == null || !Number.isFinite(q.change)) {
-      chg.textContent = '—';
-      chg.className = 'wl-chg';
+      if (chgVal) chgVal.textContent = '—';
+      chgWrap?.classList.remove('up', 'down');
     } else {
-      chg.textContent = `${q.change >= 0 ? '+' : ''}${fixed(q.change, 2)}%`;
-      chg.className = `wl-chg ${q.change >= 0 ? 'up' : 'down'}`;
+      if (chgVal) chgVal.textContent = `${q.change >= 0 ? '+' : ''}${fixed(q.change, 2)}%`;
+      chgWrap?.classList.toggle('up', q.change >= 0);
+      chgWrap?.classList.toggle('down', q.change < 0);
     }
+
+    const hasExt = Number.isFinite(q.extPrice);
+    const extFmt = hasExt ? formatNumber(q.extPrice, q.precision ?? smartDecimals(q.extPrice)) : '';
+    const hasExtChg = Number.isFinite(q.extChange);
+    const extChgFmt = hasExtChg ? `${q.extChange >= 0 ? '+' : ''}${fixed(q.extChange, 2)}%` : '';
+
+    if (priceSub) {
+      if (hasExt) {
+        priceSub.textContent = `Ext ${extFmt}`;
+        priceSub.hidden = false;
+      } else {
+        priceSub.textContent = '';
+        priceSub.hidden = true;
+      }
+    }
+    if (chgSub) {
+      if (hasExt && hasExtChg) {
+        chgSub.textContent = extChgFmt;
+        chgSub.className = `wl-sub-ext ${q.extChange >= 0 ? 'up' : 'down'}`;
+        chgSub.hidden = false;
+      } else {
+        chgSub.textContent = '';
+        chgSub.className = 'wl-sub-ext';
+        chgSub.hidden = true;
+      }
+    }
+
     const extEl = row.querySelector('.wl-ext');
     const extChgEl = row.querySelector('.wl-ext-chg');
     const volEl = row.querySelector('.wl-vol');
-    if (extEl) extEl.textContent = Number.isFinite(q.extPrice) ? formatNumber(q.extPrice, q.precision ?? smartDecimals(q.extPrice)) : '—';
+    if (extEl) extEl.textContent = hasExt ? extFmt : '—';
     if (extChgEl) {
-      if (Number.isFinite(q.extChange)) {
-        extChgEl.textContent = `${q.extChange >= 0 ? '+' : ''}${fixed(q.extChange, 2)}%`;
+      if (hasExtChg) {
+        extChgEl.textContent = extChgFmt;
         extChgEl.className = `wl-ext-chg ${q.extChange >= 0 ? 'up' : 'down'}`;
       } else {
         extChgEl.textContent = '—';
@@ -440,14 +777,15 @@ export class QuoteList {
       }
     }
     if (volEl) volEl.textContent = _fmtWlVol(q.volume);
+
     if (!document.hidden && (flash || (extFlash && extEl))) {
       const now = performance.now();
       if (now - (Number(row.dataset.lastFlash) || 0) >= 400) {
         row.dataset.lastFlash = String(now);
-        if (flash) {
-          price.classList.remove('flash-up', 'flash-down');
-          void price.offsetWidth;
-          price.classList.add(flash === 'up' ? 'flash-up' : 'flash-down');
+        if (flash && priceVal) {
+          priceVal.classList.remove('flash-up', 'flash-down');
+          void priceVal.offsetWidth;
+          priceVal.classList.add(flash === 'up' ? 'flash-up' : 'flash-down');
         }
         if (extFlash && extEl) {
           extEl.classList.remove('flash-up', 'flash-down');
@@ -461,92 +799,191 @@ export class QuoteList {
   lastPrice(full) { return this.quotes.get(full)?.price; }
 }
 
-// Left-edge Watchlist resize handle (expands left into chart, persists width)
+// Tactile left-edge Watchlist splitter with magnetic presets, drag-to-collapse,
+// live width tooltip, rAF-throttled chart resize, and ResizeObserver progressive columns.
 (() => {
+  if (typeof document === 'undefined') return;
   const wl = document.querySelector('.watchlist');
-  if (!wl || wl.querySelector('.wl-splitter')) return;
-  wl.style.width = '';
-  wl.style.minWidth = '';
-  wl.style.maxWidth = '';
-  if (!localStorage.getItem('wl.width.v3')) { localStorage.removeItem('wl.width'); localStorage.setItem('wl.width.v3', '1'); }
-  if (!localStorage.getItem('wl.width.tv')) { localStorage.removeItem('wl.width'); localStorage.setItem('wl.width.tv', '1'); }
-  const saved = Number(localStorage.getItem('wl.width'));
-  if (Number.isFinite(saved) && saved >= 200 && saved <= 640) {
-    document.documentElement.style.setProperty('--wl-w', saved + 'px');
+  if (!wl) return;
+
+  if (!localStorage.getItem(_WL_WIDTH_VER_KEY)) {
+    localStorage.setItem(_WL_WIDTH_KEY, String(WL_LIMITS.defaultWidth));
+    localStorage.setItem(_WL_WIDTH_VER_KEY, '1');
   }
+  const saved = Number(localStorage.getItem(_WL_WIDTH_KEY));
+  const initialW = Number.isFinite(saved) && saved >= WL_LIMITS.min && saved <= WL_LIMITS.max
+    ? Math.round(saved)
+    : WL_LIMITS.defaultWidth;
+  _lastOpenWidth = initialW;
+  document.documentElement.style.setProperty('--wl-w', `${initialW}px`);
+  _applyWlLayout(initialW);
+
+  if (typeof ResizeObserver === 'function') {
+    let lastTier = '';
+    let lastMode = '';
+    const ro = new ResizeObserver((entries) => {
+      const w = Math.round(entries[0]?.contentRect?.width || 0);
+      if (w < WL_LIMITS.min - 20) return;
+      const prefs = _loadWlPrefs();
+      const tier = widthTier(w);
+      if (tier !== lastTier || prefs.mode !== lastMode) {
+        lastTier = tier;
+        lastMode = prefs.mode;
+        _applyWlLayout(w);
+      }
+    });
+    ro.observe(wl);
+  }
+
+  if (wl.querySelector('.wl-splitter')) return;
   const handle = document.createElement('div');
   handle.className = 'wl-splitter';
-  handle.title = 'Drag left or right to resize Watchlist; double-click to auto-fit';
+  handle.setAttribute('role', 'separator');
+  handle.setAttribute('aria-orientation', 'vertical');
+  handle.setAttribute('aria-label', 'Resize Watchlist');
+  handle.title = 'Drag to resize (snaps to presets; drag past edge to hide). Double-click to toggle Wide.';
   wl.prepend(handle);
 
-  const _autoFitWl = () => {
-    const nodes = Array.from(wl.querySelectorAll('.wl-hdr, .wl-row'))
-      .filter((n) => n.offsetParent !== null);
-    let needed = 0;
-    for (const node of nodes) {
-      needed = Math.max(needed, node.scrollWidth || 0);
+  let tip = null;
+  const showTip = (text, y, collapseWarn = false) => {
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.className = 'wl-drag-tip';
+      document.body.appendChild(tip);
     }
-    const next = Math.max(200, Math.min(640, Math.round(needed + 18)));
-    document.documentElement.style.setProperty('--wl-w', next + 'px');
-    localStorage.setItem('wl.width', String(next));
-    window.dispatchEvent(new Event('resize'));
+    tip.textContent = text;
+    tip.classList.toggle('warn', collapseWarn);
+    const rect = wl.getBoundingClientRect();
+    tip.style.top = `${Math.max(48, Math.min(y - 14, window.innerHeight - 52))}px`;
+    tip.style.left = `${Math.max(8, rect.left - (tip.offsetWidth || 120) - 12)}px`;
   };
+  const hideTip = () => { if (tip) { tip.remove(); tip = null; } };
+
   handle.addEventListener('dblclick', (e) => {
     e.preventDefault();
-    _autoFitWl();
+    const curW = _currentWlWidth();
+    const target = curW < 290 ? 314 : WL_LIMITS.defaultWidth;
+    _setWlWidth(target, { persist: true, immediateResize: true });
   });
+
   handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     handle.classList.add('dragging');
-    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add('wl-resizing');
+    try { handle.setPointerCapture(e.pointerId); } catch {}
     const startX = e.clientX;
     const startW = wl.getBoundingClientRect().width;
+    let pendingCollapse = false;
+
     const onMove = (ev) => {
-      const next = Math.max(200, Math.min(640, Math.round(startW + (startX - ev.clientX))));
-      document.documentElement.style.setProperty('--wl-w', next + 'px');
-      localStorage.setItem('wl.width', String(next));
-      window.dispatchEvent(new Event('resize'));
+      const raw = startW + (startX - ev.clientX);
+      const snapped = snapWidth(raw);
+      pendingCollapse = snapped.collapsed;
+      if (snapped.collapsed) {
+        wl.classList.add('wl-collapse-preview');
+        showTip('Release to hide Watchlist', ev.clientY, true);
+      } else {
+        wl.classList.remove('wl-collapse-preview');
+        _setWlWidth(snapped.width, { persist: true, immediateResize: false });
+        const label = snapped.preset ? tierLabel(snapped.tier) : tierLabel(snapped.tier);
+        showTip(`${snapped.width}px · ${label}`, ev.clientY, false);
+      }
     };
+
     const onUp = () => {
       handle.classList.remove('dragging');
+      document.body.classList.remove('wl-resizing');
+      wl.classList.remove('wl-collapse-preview');
+      hideTip();
       handle.removeEventListener('pointermove', onMove);
       handle.removeEventListener('pointerup', onUp);
       handle.removeEventListener('pointercancel', onUp);
+      if (pendingCollapse) {
+        document.documentElement.style.setProperty('--wl-w', `${_lastOpenWidth}px`);
+        document.body.classList.add('wl-closed');
+        document.getElementById('wl-btn')?.classList.remove('on');
+      }
+      window.dispatchEvent(new Event('resize'));
     };
+
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', onUp);
     handle.addEventListener('pointercancel', onUp);
   });
 })();
 
-// Mobile bottom navigation & Watchlist landing page
+// Mobile bottom navigation (Watchlist, Chart, Markets, Alerts) & Edit mode
 (() => {
   if (typeof document === 'undefined' || document.querySelector('.mob-nav')) return;
   const nav = document.createElement('nav');
   nav.className = 'mob-nav';
   nav.setAttribute('aria-label', 'Mobile navigation');
   nav.innerHTML = `
-    <button type="button" data-mob="wl" class="on">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h14v16l-7-4-7 4V4z"/></svg>
+    <button type="button" data-mob="watchlist" class="on">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16l-7-4-7 4V4z"/></svg>
       <span>Watchlist</span>
     </button>
     <button type="button" data-mob="chart">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18V6m0 12h16M7 14l4-4 3 3 5-6"/></svg>
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18V6m0 12h16M7 14l4-4 3 3 5-6"/></svg>
       <span>Chart</span>
     </button>
-    <button type="button" data-mob="search">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-      <span>Search</span>
+    <button type="button" data-mob="markets">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+      <span>Markets</span>
+    </button>
+    <button type="button" data-mob="alerts">
+      <span class="mob-nav-ico">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span id="mob-alert-badge" class="mob-nav-badge" hidden></span>
+      </span>
+      <span>Alerts</span>
+    </button>
+    <button type="button" data-mob="ai">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
+      <span>AI</span>
     </button>
   `;
   document.body.appendChild(nav);
 
+  const activeSideTab = () => document.querySelector('.side-tabs [data-tab].on')?.dataset.tab || 'watchlist';
   const sync = () => {
     const wlOpen = document.body.classList.contains('wl-open');
-    nav.querySelector('[data-mob="wl"]')?.classList.toggle('on', wlOpen);
+    const tab = activeSideTab();
+    nav.querySelector('[data-mob="watchlist"]')?.classList.toggle('on', wlOpen && tab === 'watchlist');
+    nav.querySelector('[data-mob="markets"]')?.classList.toggle('on', wlOpen && tab === 'markets');
+    nav.querySelector('[data-mob="alerts"]')?.classList.toggle('on', wlOpen && tab === 'alerts');
+    nav.querySelector('[data-mob="ai"]')?.classList.toggle('on', wlOpen && tab === 'ai');
     nav.querySelector('[data-mob="chart"]')?.classList.toggle('on', !wlOpen);
+    const srcBadge = document.getElementById('alert-count');
+    const mobBadge = document.getElementById('mob-alert-badge');
+    if (srcBadge && mobBadge) {
+      const txt = (srcBadge.textContent || '').trim();
+      const show = !srcBadge.hidden && txt !== '' && txt !== '0';
+      mobBadge.hidden = !show;
+      mobBadge.textContent = txt;
+    }
   };
   window.__wlMobNavSync = sync;
+
+  document.querySelector('.side-tabs')?.addEventListener('click', () => setTimeout(sync, 0));
+  const alertCountEl = document.getElementById('alert-count');
+  if (alertCountEl && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(sync).observe(alertCountEl, { attributes: true, childList: true, characterData: true, subtree: true });
+  }
+
+  // Mobile Watchlist safe Edit toggle (reveals delete buttons only when editing)
+  const editBtn = document.getElementById('wl-mob-edit');
+  if (editBtn) {
+    const setEdit = (on) => {
+      document.body.classList.toggle('wl-mob-edit', on);
+      editBtn.classList.toggle('on', on);
+      editBtn.setAttribute('aria-pressed', String(on));
+      editBtn.textContent = on ? 'Done' : 'Edit';
+    };
+    editBtn.addEventListener('click', () => setEdit(!document.body.classList.contains('wl-mob-edit')));
+    window.__wlMobExitEdit = () => setEdit(false);
+  }
 
   if (window.innerWidth <= 640 && !/(^|[#&])s=/.test(location.hash)) {
     document.body.classList.add('wl-open');
@@ -558,17 +995,18 @@ export class QuoteList {
     const btn = e.target.closest('button[data-mob]');
     if (!btn) return;
     const mode = btn.dataset.mob;
-    if (mode === 'wl') {
+    if (mode === 'watchlist' || mode === 'markets' || mode === 'alerts' || mode === 'ai') {
       document.body.classList.add('wl-open');
       document.getElementById('wl-btn')?.classList.add('on');
+      document.querySelector(`.side-tabs [data-tab="${mode}"]`)?.click();
+      if (mode !== 'watchlist') window.__wlMobExitEdit?.();
       sync();
     } else if (mode === 'chart') {
       document.body.classList.remove('wl-open');
       document.getElementById('wl-btn')?.classList.remove('on');
+      window.__wlMobExitEdit?.();
       sync();
       window.dispatchEvent(new Event('resize'));
-    } else if (mode === 'search') {
-      document.getElementById('symbol-btn')?.click();
     }
   });
 })();

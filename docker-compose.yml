@@ -14,6 +14,12 @@ services:
       - MOOMOO_API_KEY=${MOOMOO_API_KEY}
       - MOOMOO_API_SECRET=${MOOMOO_API_SECRET}
       - MOOMOO_WS_URL=${MOOMOO_WS_URL:-wss://webapi-quote.moomoo.com/ws}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-}
+      - GROQ_MODEL=${GROQ_MODEL:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
     volumes:
       - wickline-data:/data
     restart: unless-stopped

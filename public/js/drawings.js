@@ -65,6 +65,8 @@ export const DRAW_COLORS = ['#4FA3F7', '#00BCD4', '#34B886', '#FFEB3B', '#FF9800
 
 const HIT_PX = 6;
 const HANDLE_PX = 8;
+export const TOUCH_HIT_PX = 18;
+export const TOUCH_HANDLE_PX = 22;
 
 function rgba(hex, a) {
   if (!hex?.startsWith('#')) return hex;
@@ -602,7 +604,7 @@ export class DrawingLayer {
     if (this.erasing || this.measuring) return false;
     if (this.tool === 'cursor') {
       if (!param.point) return false;
-      const hit = this.hitTest(param.point.x, param.point.y);
+      const hit = this.hitTest(param.point.x, param.point.y, param.touch ? { hitPx: TOUCH_HIT_PX } : undefined);
       this.select(hit);
       return !!hit;
     }
@@ -701,18 +703,20 @@ export class DrawingLayer {
   }
 
   /** Starts dragging when (x, y) is on the selected drawing's handle or on any drawing (a locked one is only selected). */
-  beginDrag(x, y) {
+  beginDrag(x, y, { touch = false } = {}) {
     if (this.measuring || this.tool !== 'cursor' || !this.series) return false;
+    const handlePx = touch ? TOUCH_HANDLE_PX : HANDLE_PX;
+    const hitPx = touch ? TOUCH_HIT_PX : HIT_PX;
     const sel = this.selected;
     if (sel && !sel.locked) {
-      const h = this._handles(sel).find(([, hx, hy]) => Math.hypot(hx - x, hy - y) <= HANDLE_PX);
+      const h = this._handles(sel).find(([, hx, hy]) => Math.hypot(hx - x, hy - y) <= handlePx);
       if (h) {
         this.drag = { item: sel, handle: h[0], start: this._point(x, y, false), orig: clone(sel), x0: x, y0: y, moved: false };
         this.onHistoryChange?.();
         return !!this.drag.start;
       }
     }
-    const id = this.hitTest(x, y);
+    const id = this.hitTest(x, y, { hitPx });
     if (!id) return false;
     this.select(id);
     const item = this.selected;
@@ -763,13 +767,14 @@ export class DrawingLayer {
     this.onSelect?.(this.selected);
   }
 
-  hitTest(x, y, { filter, topmost = false, boxMargin = 0 } = {}) {
+  hitTest(x, y, { filter, topmost = false, boxMargin = 0, hitPx = HIT_PX } = {}) {
     if (!this.series || !this.chart) return null;
-    let best = null, bestD = HIT_PX;
+    const margin = Math.max(boxMargin, hitPx > HIT_PX ? hitPx - HIT_PX : 0);
+    let best = null, bestD = hitPx;
     for (const d of this.items) {
       if (filter && !filter(d)) continue;
-      const dist = this._distance(d, x, y, boxMargin);
-      if (dist != null && dist <= (topmost ? HIT_PX : bestD)) { best = d.id; bestD = dist; }
+      const dist = this._distance(d, x, y, margin);
+      if (dist != null && dist <= (topmost ? hitPx : bestD)) { best = d.id; bestD = dist; }
     }
     return best;
   }

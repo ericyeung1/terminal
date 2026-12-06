@@ -20,8 +20,9 @@ import { TOOLS, MAGNET_MODES } from './drawings.js';
 import { FavoriteToolsState, FavoriteToolsBar } from './favorite-tools.js';
 import { MiddleMouseEraser } from './middle-mouse-eraser.js';
 import { SymbolSearch } from './search.js';
-import { QuoteList } from './quote-list.js';
+import { QuoteList, openWlColPicker } from './quote-list.js';
 import { cleanList, isSection, sectionName, symbolsOf, addSection, renameSection, removeSection, moveEntry } from './watchlist.js';
+import { insertIntoSection } from './watchlist-layout.js';
 import { MarketBrowser } from './market-browser.js';
 import { MARKET_GROUPS } from './markets.js';
 import { AlertManager, CONDITIONS, alertText, chime } from './alerts.js';
@@ -42,6 +43,7 @@ import { NewsPanel } from './news.js';
 import { TradingPanel } from './trading.js';
 import { MultiReplayController, barUtcBounds } from './multi-replay.js';
 import { FearGreedIndicator } from './fear-greed.js';
+import { createAiChat } from './ai-chat.js';
 import { mountDatePicker } from './date-picker.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
@@ -112,9 +114,9 @@ const TOOL_GROUPS = [
 ];
 
 const DEFAULT_WATCHLIST = [
-  'BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'BINANCE:SOLUSDT', 'BINANCEF:BTCUSDT',
-  'YAHOO:AAPL', 'YAHOO:NVDA', 'YAHOO:TSLA', 'YAHOO:MSFT',
-  'YAHOO:SPY', 'YAHOO:^GSPC', 'YAHOO:EURUSD=X', 'YAHOO:GC=F',
+  '§Crypto', 'BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'BINANCE:SOLUSDT', 'OKXF:BTC-USDT',
+  '§US Equities', 'YAHOO:AAPL', 'YAHOO:NVDA', 'YAHOO:TSLA', 'YAHOO:MSFT',
+  '§Indices & Macro', 'YAHOO:SPY', 'YAHOO:^GSPC', 'YAHOO:EURUSD=X', 'YAHOO:GC=F',
 ];
 
 const STATUS_TEXT = {
@@ -186,6 +188,7 @@ function saveWorkspace() {
 const chartsEl = $('#charts');
 const views = [];
 let activeView = null;
+let aiChat = null;
 let maximized = null;
 let crosshairOwner = null;
 
@@ -552,7 +555,7 @@ const HEADER_STEPS = ['hdr-1', 'hdr-2', 'hdr-3', 'hdr-4', 'hdr-5', 'hdr-6'];
 // timeframes and chart type always stay on the bar.
 const OVERFLOW = ['fg-btn', 'wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'log-btn', 'ext-btn', 'goto-btn',
   'redo-btn', 'undo-btn',
-  'layout-btn', 'alert-btn', 'tr-btn', 'rp-top-reports', 'rp-btn', 'tools-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
+  'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'tools-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
 const toolsBtn = $('#tools-btn');
 const toolsMenu = $('#tools-menu');
 const moreBtn = $('#more-btn');
@@ -635,6 +638,7 @@ function syncHeader() {
   fearGreed?.sync(multiReplay?.active ? multiReplay.clock : null);
   $('#symbol-ticker').textContent = v.ticker;
   tfBar.sync(v.state.tf); // highlights it, adding a button if it isn't a favourite
+  aiChat?.syncContext();
   // Extended hours only matter for stocks on intraday timeframes.
   $('#ext-btn').hidden = v.isCrypto;
   $('#ext-btn').classList.toggle('on', extendedHours.on);
@@ -883,8 +887,54 @@ $('#redo-btn').addEventListener('click', () => activeView?.redoDrawing());
 $('#shot-btn').addEventListener('click', () => activeView?.screenshot());
 $('#pop-btn').addEventListener('click', () => activeView && popout(activeView));
 $('#compare-btn').addEventListener('click', () => search.open('compare'));
+$('#ai-btn')?.addEventListener('click', () => {
+  const isAiActive = document.body.classList.contains('ai-tab-open');
+  if (window.innerWidth > 900) {
+    const isClosed = document.body.classList.contains('wl-closed');
+    if (!isClosed && isAiActive) {
+      document.body.classList.add('wl-closed');
+      $('#wl-btn')?.classList.remove('on');
+      $('#ai-btn')?.classList.remove('on');
+      window.dispatchEvent(new Event('resize'));
+      return;
+    }
+    document.body.classList.remove('wl-closed');
+    $('#wl-btn')?.classList.add('on');
+    showTab('ai');
+  } else {
+    const isOpen = document.body.classList.contains('wl-open');
+    if (isOpen && isAiActive) {
+      document.body.classList.remove('wl-open');
+      $('#wl-btn')?.classList.remove('on');
+      $('#ai-btn')?.classList.remove('on');
+      window.__wlMobNavSync?.();
+      window.dispatchEvent(new Event('resize'));
+      return;
+    }
+    document.body.classList.add('wl-open');
+    $('#wl-btn')?.classList.add('on');
+    showTab('ai');
+    window.__wlMobNavSync?.();
+  }
+});
 $('#wl-btn').addEventListener('click', () => {
-  document.body.classList.toggle(window.innerWidth > 900 ? 'wl-closed' : 'wl-open');
+  if (window.innerWidth > 900) {
+    const closed = document.body.classList.toggle('wl-closed');
+    $('#wl-btn').classList.toggle('on', !closed);
+    $('#ai-btn')?.classList.toggle('on', !closed && document.body.classList.contains('ai-tab-open'));
+  } else {
+    const open = document.body.classList.toggle('wl-open');
+    $('#wl-btn').classList.toggle('on', open);
+    $('#ai-btn')?.classList.toggle('on', open && document.body.classList.contains('ai-tab-open'));
+    window.__wlMobNavSync?.();
+  }
+  window.dispatchEvent(new Event('resize'));
+});
+$('#wl-reopen-tab')?.addEventListener('click', () => {
+  document.body.classList.remove('wl-closed');
+  $('#wl-btn')?.classList.add('on');
+  $('#ai-btn')?.classList.toggle('on', document.body.classList.contains('ai-tab-open'));
+  window.dispatchEvent(new Event('resize'));
 });
 
 // Theme: light/dark, presets and the user's own colors (js/theme.js)
@@ -1107,6 +1157,15 @@ function setToolUI(tool) {
   document.querySelectorAll('#toolbar [data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
   favoriteBar.setActive(tool);
   for (const v of views) v.chartEl.classList.toggle('drawing', v === activeView && tool !== 'cursor');
+  window.dispatchEvent(new CustomEvent('wickline:tool', {
+    detail: {
+      tool,
+      label: TOOLS[tool]?.label || '',
+      points: TOOLS[tool]?.points || 0,
+      pending: !!activeView?.drawings?.pending,
+      step: activeView?.drawings?.pending?.step || 0,
+    },
+  }));
 }
 
 function selectTool(tool) {
@@ -1119,6 +1178,26 @@ function selectTool(tool) {
   activeView?.setTool(tool);
   setToolUI(tool);
 }
+
+window.__wicklineDrawApi = {
+  groups: () => TOOL_GROUPS.map((g) => ({
+    id: g.id,
+    tools: g.tools.map((id) => ({ id, label: TOOLS[id].label, points: TOOLS[id].points, icon: TOOL_ICONS[id] })),
+  })),
+  current: () => ({
+    tool: activeView?.drawings?.tool || 'cursor',
+    label: TOOLS[activeView?.drawings?.tool || 'cursor']?.label || '',
+    points: TOOLS[activeView?.drawings?.tool || 'cursor']?.points || 0,
+    pending: !!activeView?.drawings?.pending,
+    step: activeView?.drawings?.pending?.step || 0,
+    magnet: magnetMode,
+  }),
+  select: (tool) => selectTool(tool),
+  cancel: () => {
+    if (activeView?.drawings?.pending) activeView.drawings.cancel();
+    selectTool('cursor');
+  },
+};
 
 /** Magnet button: off → weak → strong → off, for every chart (new charts read the saved mode). */
 function cycleMagnet() {
@@ -1430,9 +1509,16 @@ const saveCollapsed = () => store.set('watchlistCollapsed', [...collapsedSection
 window.__wicklineWatchlist = () => watchSymbols;
 window.__wicklineAddWatchlist = (sym) => { if (sym && !watchSymbols.includes(sym)) setWatchlist([...watchSymbols, sym]); };
 window.__wicklineToggleWatchlist = (sym) => { if (!sym) return false; if (watchSymbols.includes(sym)) { setWatchlist(watchSymbols.filter((s) => s !== sym)); return false; } setWatchlist([...watchSymbols, sym]); return true; };
+let pendingAddSection = null;
 const watchlistList = new QuoteList($('#wl-rows'), {
   onSelect: (full) => activeView?.setSymbol(full),
   onRemove: (full) => setWatchlist(watchSymbols.filter((s) => s !== full)),
+  onAlert: (full) => openAlertDialog(full),
+  onCopy: (full) => {
+    const ticker = displayTicker(full);
+    navigator.clipboard?.writeText(ticker).catch(() => {});
+    toast(`Copied ${ticker}`);
+  },
   onMove: (from, to) => setWatchlist(moveEntry(watchSymbols, from, to)),
   sections: {
     onToggle: (name) => {
@@ -1448,6 +1534,10 @@ const watchlistList = new QuoteList($('#wl-rows'), {
     onRemove: (name) => {
       if (collapsedSections.delete(name)) saveCollapsed();
       setWatchlist(removeSection(watchSymbols, name));
+    },
+    onAdd: (name) => {
+      pendingAddSection = name;
+      search.open('add');
     },
   },
   empty: t('app.wl.empty'),
@@ -1555,29 +1645,77 @@ $('#mk-filter').addEventListener('input', (e) => {
 });
 $('#mk-filter').addEventListener('keydown', (e) => e.stopPropagation());
 
+aiChat = createAiChat({
+  getChartContext: () => {
+    const v = activeView;
+    if (!v) return null;
+    const { source } = parseSymbol(v.state.symbol);
+    return {
+      symbol: v.state.symbol,
+      ticker: v.ticker || displayTicker(v.state.symbol),
+      source: SOURCES[source]?.name || source,
+      timeframe: tfById(v.state.tf)?.label || v.state.tf,
+      indicators: v.state.indicators || [],
+      bars: v.bars || [],
+    };
+  },
+});
+
 function showTab(tab) {
   store.set('sideTab', tab);
   document.querySelectorAll('.side-tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('.side-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
+  const wasAi = document.body.classList.contains('ai-tab-open');
+  const isAi = tab === 'ai';
+  document.body.classList.toggle('ai-tab-open', isAi);
+  $('#ai-btn')?.classList.toggle('on', isAi && !document.body.classList.contains('wl-closed'));
+  if (wasAi !== isAi) window.dispatchEvent(new Event('resize'));
   if (tab === 'markets') {
     if (marketsLoaded !== mkSelect.value) loadMarketGroup();
     else marketsList.resume();
   } else {
     marketsList.stop(); // don't stream quotes for a hidden list
   }
+  if (isAi) aiChat?.onShow();
 }
 document.querySelector('.side-tabs').addEventListener('click', (e) => {
   const b = e.target.closest('[data-tab]');
   if (b) showTab(b.dataset.tab);
 });
-$('#wl-add').addEventListener('click', () => search.open('add'));
+$('#wl-add').addEventListener('click', () => { pendingAddSection = null; search.open('add'); });
 $('#wl-sec-add').addEventListener('click', () => {
   const { list, name } = addSection(watchSymbols, t('wl.newSection'));
   setWatchlist(list);
   watchlistList.el.scrollTop = watchlistList.el.scrollHeight;
   watchlistList.editSection(name); // type its name right away
 });
-$('#wl-browse').addEventListener('click', () => showTab('markets'));
+$('#wl-browse')?.addEventListener('click', () => showTab('markets'));
+$('#wl-cfg-btn')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  openWlColPicker(e.currentTarget);
+});
+const wlFilterInput = $('#wl-filter');
+const wlFilterClear = $('#wl-filter-clear');
+if (wlFilterInput) {
+  const syncWlFilter = () => {
+    const q = wlFilterInput.value;
+    if (wlFilterClear) wlFilterClear.hidden = !q;
+    watchlistList.setFilter(q);
+  };
+  wlFilterInput.addEventListener('input', syncWlFilter);
+  wlFilterInput.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape' && wlFilterInput.value) {
+      wlFilterInput.value = '';
+      syncWlFilter();
+    }
+  });
+  wlFilterClear?.addEventListener('click', () => {
+    wlFilterInput.value = '';
+    syncWlFilter();
+    wlFilterInput.focus();
+  });
+}
 
 // Alerts
 const alertModal = $('#alert-modal');
@@ -1732,8 +1870,13 @@ $('#alert-line-form').addEventListener('submit', (e) => {
 
 const search = new SymbolSearch({
   onSelect: (full, mode) => {
-    if (mode === 'add') { setWatchlist([...watchSymbols, full]); toast(t('app.wl.added', { ticker: displayTicker(full) })); }
-    else if (mode === 'compare') {
+    if (mode === 'add') {
+      const target = pendingAddSection;
+      pendingAddSection = null;
+      const next = target ? insertIntoSection(watchSymbols, full, target) : [...watchSymbols, full];
+      setWatchlist(next);
+      toast(t('app.wl.added', { ticker: displayTicker(full) }));
+    } else if (mode === 'compare') {
       if (activeView?.addCompare(full)) toast(t('app.cmp.on', { ticker: displayTicker(full) }));
       else toast(t('app.cmp.dup'));
     } else if (mode === 'alert') openAlertDialog(full);
@@ -1747,8 +1890,17 @@ $('#symbol-btn').addEventListener('click', () => search.open('open'));
 // ---------------------------------------------------------------------------
 
 const isTyping = (e) => e.target instanceof Element && !!e.target.closest('input, textarea, select, [contenteditable]');
+const symKbd = $('#symbol-kbd');
+if (symKbd) symKbd.textContent = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl K';
+
 const anyModal = () => !$('#search-modal').hidden || !indModal.hidden || !alertModal.hidden || !alertLineModal.hidden || !appearModal.hidden || !settingsModal.hidden;
 document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (search.isOpen) search.close();
+    else search.open('open');
+    return;
+  }
   if (e.key === 'Escape') {
     if (search.isOpen) { search.close(); return; }
     if (!indModal.hidden) { indModal.hidden = true; return; }
@@ -1830,7 +1982,7 @@ dataMode().then((mode) => {
   buildMarketSelect(mode === 'server');
   syncDataMode();
   syncHeader();
-  showTab(store.get('sideTab', 'markets'));
+  showTab(store.get('sideTab', 'watchlist'));
   if (mode === 'server') {
     fetch(apiUrl('api/health')).then((r) => r.json()).then((j) => {
       const tag = $('#version-tag');

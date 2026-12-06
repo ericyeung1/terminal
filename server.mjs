@@ -30,6 +30,7 @@ import { History } from './lib/history.mjs';
 import { CryptocapStore } from './lib/cryptocap.mjs';
 import { monthOf } from './lib/history-store.mjs';
 import { alpacaSymbol, alpacaBars, inUsSession, isBinanceProvider } from './lib/history-sources.mjs';
+import { getAvailableProviders, chatWithProvider } from './lib/ai-assistant.mjs';
 import os from 'node:os';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
@@ -37,8 +38,8 @@ const VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./package
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const PORT = Number(process.env.PORT) || 5173;
-const HOST = process.env.HOST || '127.0.0.1';
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -81,7 +82,6 @@ export const PAGE_CSP = [
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
-  "frame-ancestors 'none'", // header only: a <meta> policy can't set it
 ].join('; ');
 
 // ---------------------------------------------------------------------------
@@ -2359,7 +2359,28 @@ async function handleApi(url, req, res) {
     return sendJson(res, 200, { ok: true });
   }
 
-  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', ...(moomooStreamer.isConfigured() ? ['moomoo-ws'] : []), 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', ...(history ? ['history'] : [])] });
+  if (url.pathname === '/api/ai/providers') {
+    return sendPrivate(res, 200, getAvailableProviders());
+  }
+  if (url.pathname === '/api/ai/chat' && req.method === 'POST') {
+    const origin = req.headers.origin;
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    if (origin && expectedHost) {
+      let okOrigin = false;
+      try { okOrigin = new URL(origin).host.toLowerCase() === expectedHost; } catch {}
+      if (!okOrigin) return sendPrivate(res, 403, { error: 'Forbidden origin' });
+    }
+    try {
+      const body = await readJson(req, 131072);
+      const out = await chatWithProvider(body);
+      return sendPrivate(res, 200, out);
+    } catch (e) {
+      const status = Number(e?.status) >= 400 && Number(e?.status) < 600 ? Number(e.status) : 500;
+      return sendPrivate(res, status, { error: e?.message || 'AI request failed' });
+    }
+  }
+
+  if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'ai', ...(moomooStreamer.isConfigured() ? ['moomoo-ws'] : []), 'universe', 'screener', 'stock-screener', 'news', 'calendar', 'cryptocap', ...(history ? ['history'] : [])] });
   if (url.pathname === '/api/test/connection') {
     const testResult = await moomooStreamer.testConnection();
     return sendJson(res, 200, {
@@ -2467,11 +2488,11 @@ async function handleApi(url, req, res) {
   }
 }
 
-async function serveFile(filePath, res) {
+async function serveFile(filePath, res, headOnly = false) {
   try {
     const s = await stat(filePath);
     if (!s.isFile()) throw new Error('not a file');
-    const body = await readFile(filePath);
+    const body = headOnly ? null : await readFile(filePath);
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
@@ -2480,10 +2501,10 @@ async function serveFile(filePath, res) {
       ...(path.basename(filePath) === 'script-worker.js' ? { 'Content-Security-Policy': SCRIPT_WORKER_CSP } : {}),
       ...(path.extname(filePath).toLowerCase() === '.html' ? { 'Content-Security-Policy': PAGE_CSP } : {}),
     });
-    res.end(body);
+    res.end(headOnly ? undefined : body);
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
-    res.end('Not found');
+    res.end(headOnly ? undefined : 'Not found');
   }
 }
 
@@ -2502,15 +2523,15 @@ async function handleRequest(req, res) {
 async function routeRequest(req, res) {
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
-  const allowedPost = req.method === 'POST' && (url.pathname.startsWith('/api/history/') || url.pathname === '/api/moomoo-oauth/logout');
-  if (req.method !== 'GET' && !allowedPost) { res.writeHead(405); return res.end(); }
+  const allowedPost = req.method === 'POST' && (url.pathname.startsWith('/api/history/') || url.pathname === '/api/moomoo-oauth/logout' || url.pathname === '/api/ai/chat');
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !allowedPost) { res.writeHead(405); return res.end(); }
   if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
 
   let rel;
   try { rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname); } catch { return sendJson(res, 400, { error: 'Bad path' }); }
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!filePath.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
-  return serveFile(filePath, res);
+  return serveFile(filePath, res, req.method === 'HEAD');
 }
 
 /**

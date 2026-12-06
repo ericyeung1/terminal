@@ -7,7 +7,10 @@
   "private": false,
   "main": "desktop/main.mjs",
   "scripts": {
+    "dev": "node server.mjs",
     "start": "node server.mjs",
+    "build": "node --check server.mjs",
+    "lint": "node --check server.mjs",
     "desktop": "electron .",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",
@@ -42,6 +45,7 @@
     "technical-analysis"
   ],
   "dependencies": {
+    "@google/genai": "^3.7.0",
     "electron-updater": "6.8.12",
     "undici": "^7.30.2"
   },
@@ -54,7 +58,7 @@
   "build": {
     "appId": "io.github.wickline.desktop",
     "productName": "Wickline",
-    "copyright": "Wickline contributors \u00b7 MIT License",
+    "copyright": "Wickline contributors · MIT License",
     "directories": {
       "output": "dist",
       "buildResources": "build"
