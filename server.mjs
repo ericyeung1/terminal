@@ -358,7 +358,7 @@ const backfilled = new Map();
 async function yahooBackfill(symbol, prepost) {
   const id = `${symbol}|${prepost}`;
   if (Date.now() - (backfilled.get(id) || 0) < 6 * 3600e3) return;
-  backfilled.set(id, Date.now());
+  if (backfilled.size > 500) backfilled.clear(); backfilled.set(id, Date.now());
   const cfg = { interval: '1m', spacing: 60, prepost, daily: false };
   const now = Math.floor(Date.now() / 60000) * 60;
   for (let start = now - 29 * DAY; start < now - 7 * DAY + 60; start += 7 * DAY) { // the last week comes with the chart
@@ -557,6 +557,7 @@ async function yahooReplayQuotes(symbols, asOf) {
   const toYahooSym = (raw) => {
     let s = String(raw || '').trim();
     if (s.includes(':')) s = s.split(':').pop();
+    s = s.replace(/^US\./i, '');
     if (/^[A-Z0-9]+USDT$/i.test(s)) return s.replace(/USDT$/i, '-USD');
     if (/^[A-Z0-9]+USD$/i.test(s) && !s.includes('-') && s.length >= 6) return s.replace(/USD$/i, '-USD');
     return s;
@@ -567,9 +568,14 @@ async function yahooReplayQuotes(symbols, asOf) {
     let entry = _replayQuoteBarCache.get(ySym);
     if (!entry || now - entry.ts > 600_000) {
       try {
-        const u = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?range=5y&interval=1d`;
-        const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-        if (r.ok) {
+        let r = null;
+        for (const host of YAHOO_HOSTS) {
+          try {
+            const resp = await fetch(`https://${host}/v8/finance/chart/${encodeURIComponent(ySym)}?range=5y&interval=1d`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(12000) });
+            if (resp.ok) { r = resp; break; }
+          } catch {}
+        }
+        if (r) {
           const j = await r.json();
           const res0 = j?.chart?.result?.[0];
           const ts = res0?.timestamp || [];
@@ -580,7 +586,7 @@ async function yahooReplayQuotes(symbols, asOf) {
             if (Number.isFinite(closes[i])) bars.push({ t: ts[i], c: closes[i], v: Number.isFinite(vols[i]) ? vols[i] : null });
           }
           entry = { ts: now, bars };
-          _replayQuoteBarCache.set(ySym, entry);
+          if (_replayQuoteBarCache.size > 500) _replayQuoteBarCache.clear(); _replayQuoteBarCache.set(ySym, entry);
         }
       } catch {}
     }
@@ -645,7 +651,7 @@ async function yahooQuotes(symbols) {
         };
         if (Number.isFinite(q.price)) {
           cached = { ts: now, q };
-          _yqChartCache.set(sym, cached);
+          if (_yqChartCache.size > 500) _yqChartCache.clear(); _yqChartCache.set(sym, cached);
         }
       } catch {}
     }
@@ -797,7 +803,7 @@ function refreshTechnicals(market, symbols) {
         if (!r.ok) continue;
         for (const x of (await r.json()).spark?.result || []) {
           const closes = x.response?.[0]?.indicators?.quote?.[0]?.close || [];
-          techCache.set(x.symbol, { t: Date.now(), tech: technicals(closes) });
+          if (techCache.size > 3000) techCache.clear(); techCache.set(x.symbol, { t: Date.now(), tech: technicals(closes) });
         }
         return;
       } catch { /* try the other host */ }
@@ -838,7 +844,7 @@ async function fetchDailyBars5y(sym) {
           v: Number.isFinite(q.volume?.[i]) ? q.volume[i] : 0,
         });
       }
-      replayBarsCache.set(sym, { t: Date.now(), bars });
+      if (replayBarsCache.size > 500) replayBarsCache.clear(); replayBarsCache.set(sym, { t: Date.now(), bars });
       return bars;
     } catch { /* try next host */ }
   }
@@ -918,7 +924,7 @@ async function screenerReplay(market = 'us', asOf) {
     insights: info,
     rows,
   }));
-  replayScreenerCache.set(dayKey, { t: Date.now(), body });
+  if (replayScreenerCache.size > 30) replayScreenerCache.clear(); replayScreenerCache.set(dayKey, { t: Date.now(), body });
   return body;
 }
 
@@ -1169,7 +1175,7 @@ async function tickerMoves(tickers) {
   const fresh = (s) => screened(s) || (now - (moveCache.get(s)?.t || 0) < 60000 && moveCache.get(s).q);
   const missing = [...new Set(tickers.map(yahoo))].filter((s) => !fresh(s));
   await mapLimit(chunks(missing, 150), 2, async (batch) => {
-    try { for (const q of await yahooQuoteBatch(batch)) moveCache.set(q.symbol, { t: Date.now(), q }); } catch { /* no move data for these */ }
+    try { for (const q of await yahooQuoteBatch(batch)) { if (moveCache.size > 2000) moveCache.clear(); moveCache.set(q.symbol, { t: Date.now(), q }); } } catch { /* no move data for these */ }
   });
   const out = {};
   for (const s of tickers) out[s] = { full: CRYPTO[s]?.full || `YAHOO:${s}`, ...sessionChange(fresh(yahoo(s)) || moveCache.get(yahoo(s))?.q, fx) };
@@ -1261,7 +1267,7 @@ async function newsReplay(symbol = '', region = 'us', asOf) {
     quotes: {},
     feeds: { ok: 1, total: 1 },
   };
-  replayNewsCache.set(cacheKey, { t: Date.now(), body });
+  if (replayNewsCache.size > 60) replayNewsCache.clear(); replayNewsCache.set(cacheKey, { t: Date.now(), body });
   return body;
 }
 
@@ -1447,7 +1453,7 @@ async function calendar(asOf = 0) {
     econ: econRows,
     earnings: earnRows,
   };
-  if (isReplay) replayCalendarCache.set(cacheKey, { t: Date.now(), body });
+  if (isReplay) { if (replayCalendarCache.size > 60) replayCalendarCache.clear(); replayCalendarCache.set(cacheKey, { t: Date.now(), body }); }
   else calendarCache = { t: Date.now(), body };
   return body;
 }
@@ -1840,9 +1846,15 @@ class MoomooOAuthStreamer {
 
   async connect() {
     if (typeof WebSocket === 'undefined') return;
-    if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
-    const token = await this.oauth.getValidAccessToken().catch((e) => { this.lastError = e.message; return null; });
-    if (!token) return;
+    if (this._connecting || (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1))) return;
+    this._connecting = true;
+    let token;
+    try {
+      token = await this.oauth.getValidAccessToken().catch((e) => { this.lastError = e.message; return null; });
+    } finally {
+      this._connecting = false;
+    }
+    if (!token || (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1))) return;
     const ws = new WebSocket(this.wsUrl);
     this.ws = ws;
     ws.onopen = () => {
@@ -1874,11 +1886,8 @@ class MoomooOAuthStreamer {
         const rawSymbol = msg.symbol || d.symbol || d.code || '';
         if (rawSymbol) {
           const symbol = rawSymbol.replace(/^US\./, '').toUpperCase();
-          const price = Number(d.last_price || d.price || d.cur_price || 0);
-          if (price) {
-            const baseTick = { p: price, t: Number(d.data_time_ms || msg.timestamp || d.timestamp || Date.now()), m: 1, v: Number(d.volume || 0) };
-            const fullCode = rawSymbol.toUpperCase();
-              /* moomoo-ext-sessions */
+          const fullCode = rawSymbol.toUpperCase();
+        /* moomoo-ext-sessions */
               for (const [key, sess] of [['pre_market', 0], ['after_market', 2], ['overnight', 3]]) {
                 const x = d[key];
                 const xp = Number(x?.price);
@@ -1892,13 +1901,16 @@ class MoomooOAuthStreamer {
                   }
                 }
               }
-            for (const c of this.clients) {
-              for (const sub of c.symbols) {
-                const norm = sub.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
-                if (norm === symbol || sub.toUpperCase() === fullCode) c.send({ ...baseTick, s: sub });
-              }
+            const price = Number(d.last_price || d.price || d.cur_price || 0);
+        if (price) {
+          const baseTick = { p: price, t: Number(d.data_time_ms || msg.timestamp || d.timestamp || Date.now()), m: 1, v: Number(d.volume || 0) };
+          for (const c of this.clients) {
+            for (const sub of c.symbols) {
+              const norm = sub.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
+              if (norm === symbol || sub.toUpperCase() === fullCode) c.send({ ...baseTick, s: sub });
             }
           }
+        }
         }
       } catch (err) { console.error('[Moomoo OAuth WS] parse error:', err.message); }
     };
@@ -1986,7 +1998,7 @@ async function moomooSearch(q) {
 
 const moomooHistCache = new Map(); // "code|ktype|ext" -> { t, bars, nextTime, pageToken, hasMore, name }
 const MOOMOO_HIST_TTL = 10 * 60 * 1000;
-const MOOMOO_TARGET_BARS = 5000;
+const MOOMOO_TARGET_BARS = 1000;
 
 function moomooParseBars(list, isDaily, tz, nowOff, volPrec = 0) {
   const volDiv = volPrec > 0 ? 10 ** volPrec : 1;
@@ -2163,12 +2175,15 @@ function handleStream(url, req, res) {
     ...CORS,
   });
   res.write('retry: 3000\n\n');
-  const client = { symbols, send: (tick) => res.write(`data: ${JSON.stringify(tick)}\n\n`) };
+  let closed = false;
+  const safeWrite = (chunk) => { if (!closed && !res.writableEnded) { try { res.write(chunk); } catch {} } };
+  const client = { symbols, send: (tick) => safeWrite(`data: ${JSON.stringify(tick)}\n\n`) };
   if (moomooStreamer.isConfigured()) moomooStreamer.attach(client);
-  moomooOAuthStreamer.isConfigured().then(ok => { if (ok) moomooOAuthStreamer.attach(client); });
+  moomooOAuthStreamer.isConfigured().then((ok) => { if (ok && !closed) moomooOAuthStreamer.attach(client); });
   streamer.attach(client);
-  const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+  const ping = setInterval(() => safeWrite(': ping\n\n'), 20000);
   req.on('close', () => {
+    closed = true;
     clearInterval(ping);
     if (moomooStreamer.isConfigured()) moomooStreamer.detach(client);
     moomooOAuthStreamer.detach(client);
@@ -2298,6 +2313,7 @@ async function fetchFearAndGreed() {
 
 async function handleApi(url, req, res) {
   const p = url.searchParams;
+  try {
   
   
   if (url.pathname === '/api/moomoo-oauth/search') {
@@ -2368,7 +2384,6 @@ async function handleApi(url, req, res) {
   }
   if (url.pathname.startsWith('/api/history/')) return handleHistory(url, req, res);
   if (url.pathname === '/api/yahoo/stream') return handleStream(url, req, res);
-  try {
     const u = /^\/api\/universe\/(us-stocks|us-etfs)$/.exec(url.pathname);
     if (u) {
       const body = await universe(u[1]);
@@ -2448,7 +2463,7 @@ async function handleApi(url, req, res) {
     }
     return sendJson(res, 404, { error: 'Not found' });
   } catch (e) {
-    return sendJson(res, e.status || 502, { error: e.message || String(e) });
+    if (!res.headersSent) return sendJson(res, e.status || 502, { error: e.message || String(e) });
   }
 }
 
@@ -2487,8 +2502,8 @@ async function handleRequest(req, res) {
 async function routeRequest(req, res) {
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
-  const historyPost = req.method === 'POST' && url.pathname.startsWith('/api/history/');
-  if (req.method !== 'GET' && !historyPost) { res.writeHead(405); return res.end(); }
+  const allowedPost = req.method === 'POST' && (url.pathname.startsWith('/api/history/') || url.pathname === '/api/moomoo-oauth/logout');
+  if (req.method !== 'GET' && !allowedPost) { res.writeHead(405); return res.end(); }
   if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
 
   let rel;

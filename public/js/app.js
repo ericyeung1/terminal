@@ -42,6 +42,7 @@ import { NewsPanel } from './news.js';
 import { TradingPanel } from './trading.js';
 import { MultiReplayController, barUtcBounds } from './multi-replay.js';
 import { FearGreedIndicator } from './fear-greed.js';
+import { mountDatePicker } from './date-picker.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
 import { $, esc, store, formatNumber, smartDecimals, fixed } from './util.js';
@@ -139,7 +140,8 @@ function applyHash(state, hash) {
 
 // What the charts in a layout share: symbol and timeframe off by default,
 // the crosshair on.
-const DEFAULT_SYNC = { symbol: false, interval: false, crosshair: true };
+const DEFAULT_SYNC = { symbol: false, interval: false, crosshair: true, indicators: false };
+let _lastIndSyncSig = '';
 
 function loadWorkspace() {
   const hash = new URLSearchParams(location.hash.slice(1));
@@ -201,7 +203,17 @@ function createView(state) {
     onActivate: (x) => setActive(x),
     onChange: (x) => {
       saveWorkspace();
-      if (x === activeView) { syncHeader(); syncTitle(); watchlistList.setActive(x.state.symbol); tester.render(); newsPanel.syncSymbol(); optionsPanel.syncSymbol(); }
+      if (x === activeView) {
+        syncHeader(); syncTitle(); watchlistList.setActive(x.state.symbol); tester.render(); newsPanel.syncSymbol(); optionsPanel.syncSymbol();
+        if (!following && syncSettings().indicators) {
+          const tpl = indicatorTemplateOf(x.state);
+          const sig = JSON.stringify(tpl);
+          if (sig !== _lastIndSyncSig) {
+            _lastIndSyncSig = sig;
+            chartChanged('indicators', x, tpl);
+          }
+        }
+      }
       trading.onViewChange(x);
     },
     onStrategy: (x, entry) => tester.onResult(x, entry),
@@ -251,11 +263,14 @@ function applyLayout(id) {
     if (v === activeView) activeView = null;
     v.destroy();
   }
+  let loadIdx = 0;
   for (let i = views.length; i < layout.n; i++) {
     const v = createView(ws.charts[i]);
     ws.charts[i] = v.state;
     views.push(v);
-    v.load();
+    const delay = loadIdx++ * 120;
+    if (delay === 0) v.load();
+    else setTimeout(() => { if (!v.destroyed) v.load(); }, delay);
   }
   chartsEl.dataset.layout = layout.id;
   paneSizes = validSizes(layout, savedSizes[layout.id]);
@@ -365,6 +380,7 @@ function setActive(v, force = false) {
     activeView.setTool('cursor');
   }
   activeView = v;
+  _lastIndSyncSig = JSON.stringify(indicatorTemplateOf(v.state));
   ws.active = views.indexOf(v);
   for (const x of views) x.setActive(x === v && views.length > 1);
   syncHeader();
@@ -388,8 +404,20 @@ function setMaximized(v) {
 }
 
 /** Mirror the crosshair across charts (aligned to each timeframe's full bar interval). */
+let _xhRaf = 0, _xhPending = null;
 function syncCrosshair(src, param) {
   if (views.length < 2 || !syncSettings().crosshair) return;
+  _xhPending = { src, param };
+  if (_xhRaf) return;
+  _xhRaf = requestAnimationFrame(() => {
+    _xhRaf = 0;
+    const job = _xhPending;
+    _xhPending = null;
+    if (!job || views.length < 2 || !syncSettings().crosshair) return;
+    _applySyncCrosshair(job.src, job.param);
+  });
+}
+function _applySyncCrosshair(src, param) {
   if (param.point && param.time != null) {
     crosshairOwner = src;
     const idx = src.indexOfTime(param.time);
@@ -424,7 +452,12 @@ function followAll(kind, value, src) {
   try {
     for (const v of views) {
       if (v === src) continue;
-      if (kind === 'symbol') v.setSymbol(value); else v.setTimeframe(value);
+      if (kind === 'symbol') v.setSymbol(value);
+      else if (kind === 'interval') v.setTimeframe(value);
+      else if (kind === 'indicators') {
+        const { indicators, activeStrategy } = indicatorsFromTemplate(value);
+        v.setIndicators(indicators, activeStrategy);
+      }
     }
   } finally {
     following = false;
@@ -440,7 +473,7 @@ function chartChanged(kind, v, value) {
 if (syncChannel) {
   syncChannel.onmessage = (e) => {
     const { kind, value } = e.data || {};
-    if ((kind === 'symbol' || kind === 'interval') && syncSettings()[kind]) followAll(kind, value, null);
+    if ((kind === 'symbol' || kind === 'interval' || kind === 'indicators') && syncSettings()[kind]) followAll(kind, value, null);
   };
 }
 
@@ -455,6 +488,11 @@ function setSync(kind, on) {
   // Turning it on brings every chart in line with the active one right away.
   if (kind === 'symbol') chartChanged('symbol', activeView, activeView.state.symbol);
   if (kind === 'interval') chartChanged('interval', activeView, activeView.state.tf);
+  if (kind === 'indicators') {
+    const tpl = indicatorTemplateOf(activeView.state);
+    _lastIndSyncSig = JSON.stringify(tpl);
+    chartChanged('indicators', activeView, tpl);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -487,26 +525,22 @@ $('#ext-btn').addEventListener('click', () => {
 
 const gotoBtn = $('#goto-btn');
 const gotoPop = $('#goto-pop');
-const gotoInput = $('#goto-input');
+const datePicker = gotoPop ? mountDatePicker(gotoPop, {
+  onGo: (val) => { gotoPop.hidden = true; activeView?.jumpToDate?.(val); },
+  onClose: () => { gotoPop.hidden = true; },
+}) : null;
 function openTopGoTo() {
-  if (!gotoPop || !gotoInput || !activeView) return;
+  if (!gotoPop || !datePicker || !activeView) return;
   if (!gotoPop.hidden) { gotoPop.hidden = true; return; }
   if (activeView.bars?.length) {
     const r = activeView.chart?.timeScale?.().getVisibleLogicalRange?.();
     const mid = r ? Math.max(0, Math.min(activeView.bars.length - 1, Math.round((r.from + r.to) / 2))) : activeView.bars.length - 1;
-    gotoInput.value = new Date(activeView.bars[mid].time * 1000).toISOString().slice(0, 16);
+    datePicker.setDate(new Date(activeView.bars[mid].time * 1000));
   }
   openMenu(gotoPop, gotoBtn.classList.contains('ovf') ? moreBtn : gotoBtn);
-  gotoInput.focus();
 }
 window.__openGoToDate = openTopGoTo;
 gotoBtn?.addEventListener('click', openTopGoTo);
-$('#goto-go')?.addEventListener('click', () => { gotoPop.hidden = true; activeView?.jumpToDate?.(gotoInput.value); });
-gotoInput?.addEventListener('keydown', (e) => {
-  e.stopPropagation();
-  if (e.key === 'Enter') { gotoPop.hidden = true; activeView?.jumpToDate?.(gotoInput.value); }
-  if (e.key === 'Escape') gotoPop.hidden = true;
-});
 
 /**
  * Hides header button labels, a group at a time, until every button fits (rather than fixed
@@ -518,7 +552,9 @@ const HEADER_STEPS = ['hdr-1', 'hdr-2', 'hdr-3', 'hdr-4', 'hdr-5', 'hdr-6'];
 // timeframes and chart type always stay on the bar.
 const OVERFLOW = ['fg-btn', 'wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'log-btn', 'ext-btn', 'goto-btn',
   'redo-btn', 'undo-btn',
-  'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'st-btn', 'op-btn', 'nw-btn', 'hm-btn', 'sc-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
+  'layout-btn', 'alert-btn', 'tr-btn', 'rp-top-reports', 'rp-btn', 'tools-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
+const toolsBtn = $('#tools-btn');
+const toolsMenu = $('#tools-menu');
 const moreBtn = $('#more-btn');
 const moreMenu = $('#more-menu');
 const overflows = () => topbar.scrollWidth > topbar.clientWidth;
@@ -825,10 +861,10 @@ function syncTitle() {
   if (!v) return;
   const last = v.lastBar;
   const prev = v.bars[v.bars.length - 2];
-  if (!last || !v.feed) { document.title = `${v.ticker} · Tapestry`; return; } // loading or failed
+  if (!last || !v.feed) { document.title = `${v.ticker} · Wickline`; return; } // loading or failed
   if (v.replay) { document.title = t('app.titleReplay', { ticker: v.ticker, price: v.formatPrice(last.close) }); return; }
   const pct = prev ? ((last.close - prev.close) / prev.close) * 100 : 0;
-  document.title = `${v.ticker} ${v.formatPrice(last.close)} ${pct >= 0 ? '▲' : '▼'}${fixed(Math.abs(pct), 2)}% · Tapestry`;
+  document.title = `${v.ticker} ${v.formatPrice(last.close)} ${pct >= 0 ? '▲' : '▼'}${fixed(Math.abs(pct), 2)}% · Wickline`;
 }
 
 let toastTimer;
@@ -908,7 +944,7 @@ applyAppearance();
 const layoutMenu = $('#layout-menu');
 function renderLayoutMenu() {
   const sync = ws.sync || DEFAULT_SYNC;
-  const linked = sync.symbol || sync.interval;
+  const linked = sync.symbol || sync.interval || sync.indicators;
   $('#layout-btn').innerHTML = `${layoutIcon(ws.layout)}<span>${esc(t('app.hdr.layout'))}</span>${linked ? `<i class="sync-dot" title="${esc(t('app.layout.synced'))}"></i>` : ''}`;
   $('#layout-btn').title = linked ? t('app.hdr.layoutTipSynced') : t('app.hdr.layoutTip');
   const check = (kind, label, hint) => `<label class="menu-check" title="${esc(hint)}">
@@ -922,7 +958,8 @@ function renderLayoutMenu() {
     + `<div class="menu-sep"></div><div class="menu-title">${esc(t('app.layout.sync'))}</div>
     ${check('symbol', t('common.symbol'), t('app.layout.syncSymbolTip'))}
     ${check('interval', t('app.hdr.timeframe'), t('app.layout.syncIntervalTip'))}
-    ${check('crosshair', t('app.layout.crosshair'), t('app.layout.syncCrosshairTip'))}`
+    ${check('crosshair', t('app.layout.crosshair'), t('app.layout.syncCrosshairTip'))}
+      ${check('indicators', t('app.hdr.ind'), 'Sync all indicators and settings across charts')}`
     + (POPOUT ? '' : `<div class="menu-sep"></div><div class="menu-title">${esc(t('tpl.layouts'))}</div>
     <div class="tpl-box">${savedListHtml({
       items: templates.list('layout').map((e) => ({ id: e.id, name: e.name, note: layoutOf(e.data.layout).title })),
@@ -1001,10 +1038,33 @@ layoutMenu.addEventListener('change', (e) => {
 });
 
 document.addEventListener('mousedown', (e) => {
-  for (const [menu, owner] of [[layoutMenu, '#layout-btn'], [toolMenu, '[data-more]'], [moreMenu, '#more-btn'], [gotoPop, '#goto-btn']]) {
-    if (!menu.hidden && !menu.contains(e.target) && !e.target.closest(owner)) menu.hidden = true;
+  for (const [menu, owner] of [[layoutMenu, '#layout-btn'], [toolsMenu, '#tools-btn'], [toolMenu, '[data-more]'], [moreMenu, '#more-btn'], [gotoPop, '#goto-btn']]) {
+    if (!menu.hidden && !menu.contains(e.target) && !e.target.closest(owner)) {
+      menu.hidden = true;
+      if (menu === toolsMenu && toolsBtn) toolsBtn.setAttribute('aria-expanded', 'false');
+    }
   }
 });
+
+if (toolsBtn && toolsMenu) {
+  const toolItems = [...toolsMenu.querySelectorAll('button')];
+  const syncToolsActive = () => {
+    toolsBtn.classList.toggle('on', toolItems.some((b) => b.classList.contains('on')));
+  };
+  const toolsObs = new MutationObserver(syncToolsActive);
+  for (const b of toolItems) toolsObs.observe(b, { attributes: true, attributeFilter: ['class'] });
+  toolsBtn.addEventListener('click', () => {
+    const open = toolsMenu.hidden;
+    if (!open) { toolsMenu.hidden = true; toolsBtn.setAttribute('aria-expanded', 'false'); return; }
+    openMenu(toolsMenu, toolsBtn.classList.contains('ovf') ? moreBtn : toolsBtn);
+    toolsBtn.setAttribute('aria-expanded', 'true');
+  });
+  toolsMenu.addEventListener('click', (e) => {
+    if (!e.target.closest('button')) return;
+    toolsMenu.hidden = true;
+    toolsBtn.setAttribute('aria-expanded', 'false');
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Drawing toolbar (grouped, with flyouts)
@@ -1561,7 +1621,7 @@ const alerts = new AlertManager({
     $('#alert-toasts').prepend(card);
     setTimeout(() => card.remove(), 60000);
     if ('Notification' in window && Notification.permission === 'granted') {
-      try { new Notification(`Tapestry: ${what}`, { body: a.message || t('alert.notifyBody', { price: a.triggerPrice }), tag: a.id }); } catch { /* ignore */ }
+      try { new Notification(`Wickline: ${what}`, { body: a.message || t('alert.notifyBody', { price: a.triggerPrice }), tag: a.id }); } catch { /* ignore */ }
     }
   },
   onChange: (items) => {
@@ -1771,8 +1831,14 @@ dataMode().then((mode) => {
   syncDataMode();
   syncHeader();
   showTab(store.get('sideTab', 'markets'));
+  if (mode === 'server') {
+    fetch(apiUrl('api/health')).then((r) => r.json()).then((j) => {
+      const tag = $('#version-tag');
+      if (tag && j?.version) tag.textContent = `v${j.version}`;
+    }).catch(() => {});
+  }
 });
-if (POPOUT) document.title = `${activeView.ticker} · Tapestry`;
+if (POPOUT) document.title = `${activeView.ticker} · Wickline`;
 
 // Desktop app: tell the user when a newer version is on GitHub Releases (they can turn it off).
 async function updateCheck() {

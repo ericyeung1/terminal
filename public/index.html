@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <!-- The same policy as server.mjs (PAGE_CSP), for a static copy of the site. Its connect-src also allows any https: server and a local one (Settings → Advanced: Server URL). -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss://data-stream.binance.vision wss://stream.binance.com:9443 wss://fstream.binance.com wss://ws-feed.exchange.coinbase.com wss://stream.bybit.com wss://stream.bytick.com wss://ws.okx.com:8443 wss://streamer.finance.yahoo.com; object-src 'none'; base-uri 'none'; form-action 'self'">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tapestry</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Wickline</title>
   <meta name="description" content="Free, open-source charting platform: live crypto, stocks, forex, futures, 100 indicators, your own JavaScript indicators, drawing tools, alerts and multi-chart layouts.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/style.css">
@@ -15,12 +15,21 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand" title="Tapestry">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" style="color: var(--accent)">
-        <path d="M12 2.5v19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-        <rect x="7.5" y="7" width="9" height="10" rx="2.2" fill="currentColor"/>
-      </svg>
-      <span>Tapestry</span>
+    <div class="brand" title="Wickline">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="brandTrendGrad" x1="4" y1="16" x2="19" y2="6" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#38BDF8"/>
+          <stop offset="50%" stop-color="#6366F1"/>
+          <stop offset="100%" stop-color="#A855F7"/>
+        </linearGradient>
+      </defs>
+      <rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#0B1020"/>
+      <path d="M5.5 15.5 L9.5 11.2 L12.5 13.6 L18 7.5" fill="none" stroke="url(#brandTrendGrad)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="7.5" y1="18.2" x2="15.5" y2="18.2" stroke="#38BDF8" stroke-width="1.6" stroke-linecap="round" opacity="0.85"/>
+      <circle cx="18" cy="7.5" r="2.1" fill="#FFFFFF"/>
+    </svg>
+      <span>Wickline</span>
     </div>
 
     <button id="symbol-btn" class="symbol-btn" title="Change symbol (or just start typing)" data-i18n-title="app.hdr.symbolTip">
@@ -46,31 +55,19 @@
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span data-i18n="app.hdr.ed">Script editor</span>
     </button>
-    <button id="sc-btn" class="tb-btn" title="Screener: find stocks to trade (gainers, unusual volume, breakouts, oversold…)" data-i18n-title="app.hdr.scTip">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 5h16l-6 7.5V18l-4 2v-7.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
-      <span data-i18n="app.hdr.sc">Screener</span>
-    </button>
-    <button id="hm-btn" class="tb-btn" title="Heatmap: the largest stocks in the US and 17 other markets, or the top coins, by sector, sized by market cap and coloured by their move" data-i18n-title="app.hdr.hmTip">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 4h9v9H4zM15 4h5v5h-5zM15 11h5v9h-5zM4 15h9v5H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
-      <span data-i18n="app.hdr.hm">Heatmap</span>
-    </button>
-    <button id="nw-btn" class="tb-btn" title="News: live headlines ranked by what's moving markets, the economic calendar and earnings" data-i18n-title="app.hdr.nwTip">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 5h11v14H6.5A1.5 1.5 0 0 1 5 17.5zM16 9h3v8.5a1.5 1.5 0 0 1-3 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 9h5M8 12.5h5M8 16h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-      <span data-i18n="app.hdr.nw">News</span>
-    </button>
-    <button id="op-btn" class="tb-btn" title="Options: the option chain of this chart's stock, ETF or coin, with Greeks, expected move, put/call ratio, max pain and unusual activity" data-i18n-title="app.hdr.opTip">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 19.5h18" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M3 15h8.5L20 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11.5" cy="15" r="1.7" fill="currentColor"/></svg>
-      <span data-i18n="app.hdr.op">Options</span>
-    </button>
-    <button id="st-btn" class="tb-btn" title="Strategy tester: backtest results" data-i18n-title="app.hdr.stTip">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 19h16M6 15l4-5 3 3 5-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6" r="1.6" fill="currentColor"/></svg>
-      <span data-i18n="app.hdr.st">Strategy tester</span>
+    <button id="tools-btn" class="tb-btn" title="Market tools: Screener, Heatmap, News, Options, Strategy tester" aria-haspopup="menu" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="4" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="13" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      <span>Tools</span>
+      <svg class="tb-caret" viewBox="0 0 10 6" width="9" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     <button id="rp-btn" class="tb-btn" title="Bar replay: replay history candle by candle and practice trading it" data-i18n-title="app.hdr.rpTip">
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M11 6.5L4.5 12l6.5 5.5zM19.5 6.5L13 12l6.5 5.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
       <span data-i18n="app.hdr.rp">Replay</span>
     </button>
-    <button id="rp-top-reports" class="tb-btn hide-popout" title="Saved Bar Replay Session Reports" onclick="window.__openReplayReports && window.__openReplayReports()"><span>Reports</span></button>
+    <button id="rp-top-reports" class="tb-btn hide-popout" title="Saved Bar Replay Session Reports" onclick="window.__openReplayReports && window.__openReplayReports()">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 4h7l4 4v12H7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 4v4h4M10 12h5M10 16h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <span>Reports</span>
+    </button>
     <button id="tr-btn" class="tb-btn hide-popout" title="Paper trading: practice with a simulated account (no real money)" data-i18n-title="app.hdr.trTip">
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h11l-3-3M20 17H9l3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span data-i18n="app.hdr.tr">Trade</span>
@@ -138,7 +135,7 @@
         <button id="ed-save" class="tb-btn" title="Save (Ctrl+S)" data-i18n-title="app.ed.saveTip" data-i18n="common.save">Save</button>
         <button id="ed-add" class="btn-primary" title="Save and add to the active chart (Ctrl+Enter)" data-i18n-title="app.ed.addTip" data-i18n="app.ed.add">Add to chart</button>
         <button id="ed-delete" class="tb-btn" title="Delete this script" data-i18n-title="app.ed.deleteTip" data-i18n="common.delete">Delete</button>
-        <button id="ed-publish" class="tb-btn" title="Share this script with every Tapestry user (Community tab)" data-i18n-title="app.ed.publishTip" data-i18n="app.ed.publish">Publish</button>
+        <button id="ed-publish" class="tb-btn" title="Share this script with every Wickline user (Community tab)" data-i18n-title="app.ed.publishTip" data-i18n="app.ed.publish">Publish</button>
         <span class="spacer"></span>
         <button id="ed-docs" class="tb-btn on" data-i18n="app.ed.docs">API reference</button>
         <button id="ed-close" class="tb-btn icon" title="Close" aria-label="Close" data-i18n-title="common.close" data-i18n-aria-label="common.close">×</button>
@@ -316,7 +313,7 @@
     <button id="dl-btn" class="link-btn dl-btn" hidden></button>
     <span class="spacer"></span>
     <span class="muted hide-sm" data-i18n-html="app.footer">Free &amp; open source · charts by <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></span>
-    <span class="version-tag" style="margin-left: 8px; padding: 2px 7px; border-radius: 4px; background: var(--panel-2, #262931); color: var(--accent, #4FA3F7); font-size: 11px; font-weight: 700; letter-spacing: 0.03em;">v6.0-replay</span>
+    <span id="version-tag" class="version-tag">v0.1.24</span>
     <span id="clock" class="muted"></span>
   </footer>
   <div id="fg-pop" class="popover fg-pop" hidden>
@@ -387,7 +384,7 @@
           <label><span data-i18n="alert.lineStyle">Line style</span><select id="al-line-style" class="field"><option value="solid" data-i18n="draw.style.solid">Solid</option><option value="dashed" data-i18n="draw.style.dashed" selected>Dashed</option><option value="dotted" data-i18n="draw.style.dotted">Dotted</option></select></label>
         </fieldset>
         <p class="form-note" data-i18n="alert.lineNote">Hiding the line does not turn off the alert.</p>
-        <p class="form-note" data-i18n="alert.formNote">Alerts are checked against live prices while Tapestry is open in a tab. You'll get a sound, an on-screen message and, if you allow it, a desktop notification.</p>
+        <p class="form-note" data-i18n="alert.formNote">Alerts are checked against live prices while Wickline is open in a tab. You'll get a sound, an on-screen message and, if you allow it, a desktop notification.</p>
         <div class="pop-actions"><button type="button" class="btn-ghost close" data-i18n="common.cancel">Cancel</button><button type="submit" class="btn-primary" data-i18n="common.create">Create</button></div>
       </form>
     </div>
@@ -413,7 +410,7 @@
     <div class="modal-card publish-card" role="dialog" aria-label="Publish to the community" data-i18n-aria-label="app.pub.title">
       <div class="modal-head"><span data-i18n="app.pub.title">Publish to the community</span><button class="close" aria-label="Close" data-i18n-aria-label="common.close">×</button></div>
       <form id="publish-form" class="form">
-        <p class="form-note pub-intro" data-i18n-html="app.pub.intro">Your script will be listed in every Tapestry app's <b>Community</b> tab, where anyone can add it to a chart with one click.</p>
+        <p class="form-note pub-intro" data-i18n-html="app.pub.intro">Your script will be listed in every Wickline app's <b>Community</b> tab, where anyone can add it to a chart with one click.</p>
         <label><span data-i18n="common.name">Name</span><input id="pub-name" class="field" maxlength="60" required></label>
         <label><span data-i18n="common.description">Description</span><textarea id="pub-desc" class="field" rows="3" maxlength="400" required placeholder="What it shows or how it trades, in a sentence or two" data-i18n-placeholder="app.pub.descPh"></textarea></label>
         <label><span data-i18n="app.pub.tags">Tags</span><input id="pub-tags" class="field" maxlength="120" placeholder="Optional, e.g. trend, rsi, breakout" data-i18n-placeholder="app.pub.tagsPh"></label>
@@ -463,7 +460,7 @@
           </div>
           <div id="set-moomoo-oauth-result" style="font-size: 12px; color: var(--muted); line-height: 1.4;">Not connected. Click "Connect Moomoo" to sign in via OAuth 2.1.</div>
         </div>
-        <label id="set-updates-row" class="set-check" hidden><input type="checkbox" id="set-updates"><span data-i18n="app.set.updates">Tell me when a new version of Tapestry is out (asks GitHub Releases now and then; nothing about you is sent)</span></label>
+        <label id="set-updates-row" class="set-check" hidden><input type="checkbox" id="set-updates"><span data-i18n="app.set.updates">Tell me when a new version of Wickline is out (asks GitHub Releases now and then; nothing about you is sent)</span></label>
         <p id="set-version" class="form-note" hidden></p>
         <!-- Desktop app only (desktop/proxy.mjs). A website uses the browser's own proxy settings. -->
         <div id="set-proxy" class="set-proxy" hidden>
@@ -500,7 +497,7 @@
           <label><span data-i18n="app.set.tdRate">Requests per minute</span><input id="set-td-rate" class="field" type="number" min="1" max="5000" step="1"></label>
         </div>
         <details id="set-adv" class="set-adv" hidden>
-          <summary data-i18n="app.set.advanced">Advanced: use a Tapestry server</summary>
+          <summary data-i18n="app.set.advanced">Advanced: use a Wickline server</summary>
           <label><span data-i18n="app.set.serverUrl">Server URL</span><input id="set-api" class="field" autocomplete="off" spellcheck="false" placeholder="https://… (optional)" data-i18n-placeholder="app.set.serverUrlPh"></label>
           <p class="form-note" data-i18n-html="app.set.serverNote">Anyone can run the optional server (<code>npm start</code>) for keyless Yahoo data, screeners and live US lists.
             Leave this empty to use the server of the site you're on, if it has one.</p>
@@ -513,6 +510,28 @@
 
   <div id="ind-settings" class="popover" hidden></div>
   <div id="layout-menu" class="menu" hidden></div>
+  <div id="tools-menu" class="menu" role="menu" hidden>
+    <button id="sc-btn" class="more-item" role="menuitem" title="Screener: find stocks to trade (gainers, unusual volume, breakouts, oversold…)" data-i18n-title="app.hdr.scTip">
+      <span class="more-icon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 5h16l-6 7.5V18l-4 2v-7.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span>
+      <span data-i18n="app.hdr.sc">Screener</span>
+    </button>
+    <button id="hm-btn" class="more-item" role="menuitem" title="Heatmap: the largest stocks in the US and 17 other markets, or the top coins, by sector, sized by market cap and coloured by their move" data-i18n-title="app.hdr.hmTip">
+      <span class="more-icon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 4h9v9H4zM15 4h5v5h-5zM15 11h5v9h-5zM4 15h9v5H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></span>
+      <span data-i18n="app.hdr.hm">Heatmap</span>
+    </button>
+    <button id="nw-btn" class="more-item" role="menuitem" title="News: live headlines ranked by what's moving markets, the economic calendar and earnings" data-i18n-title="app.hdr.nwTip">
+      <span class="more-icon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 5h11v14H6.5A1.5 1.5 0 0 1 5 17.5zM16 9h3v8.5a1.5 1.5 0 0 1-3 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 9h5M8 12.5h5M8 16h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+      <span data-i18n="app.hdr.nw">News</span>
+    </button>
+    <button id="op-btn" class="more-item" role="menuitem" title="Options: the option chain of this chart's stock, ETF or coin, with Greeks, expected move, put/call ratio, max pain and unusual activity" data-i18n-title="app.hdr.opTip">
+      <span class="more-icon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 19.5h18" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/><path d="M3 15h8.5L20 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11.5" cy="15" r="1.7" fill="currentColor"/></svg></span>
+      <span data-i18n="app.hdr.op">Options</span>
+    </button>
+    <button id="st-btn" class="more-item" role="menuitem" title="Strategy tester: backtest results" data-i18n-title="app.hdr.stTip">
+      <span class="more-icon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 19h16M6 15l4-5 3 3 5-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="6" r="1.6" fill="currentColor"/></svg></span>
+      <span data-i18n="app.hdr.st">Strategy tester</span>
+    </button>
+  </div>
   <div id="more-menu" class="menu" role="menu" hidden></div>
   <div id="tool-menu" class="menu" hidden></div>
   <div id="ed-new-menu" class="menu" hidden></div>
@@ -521,5 +540,6 @@
 
   <script type="module" src="js/app.js"></script>
   <script type="module" src="js/moomoo-oauth-ui.js"></script>
+<script src="js/mobile-ui.js" defer></script>
 </body>
 </html>

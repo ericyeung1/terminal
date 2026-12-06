@@ -38,7 +38,19 @@ import { startDownload, whenDownloaded, formatBytes } from './history.js';
 import { barStartUtc, barEndUtc, sliceForClock, findCrosshairIndex } from './multi-replay.js';
 
 const DAY = 86400;
-const FLUSH_MS = 100;        // live redraws at most ~10 times per second per chart
+const FLUSH_MS = 100;
+const _NY_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+let _rthCache = { t: 0, v: false };
+function _isUsRthCached() {
+  const now = Date.now();
+  if (now - _rthCache.t < 15000) return _rthCache.v;
+  const parts = _NY_FMT.formatToParts(new Date(now));
+  const get = (k) => parts.find((x) => x.type === k)?.value;
+  const mins = (Number(get('hour')) % 24) * 60 + Number(get('minute'));
+  const v = !['Sat', 'Sun'].includes(get('weekday')) && mins >= 570 && mins < 960;
+  _rthCache = { t: now, v };
+  return v;
+}        // live redraws at most ~10 times per second per chart
 const SCRIPT_MIN_MS = 250;   // user scripts re-run at most ~4 times per second per chart
 const COMPARE_COLORS = ['#FF9800', '#E040FB', '#00BCD4', '#FFEB3B', '#4CAF50', '#F06292'];
 
@@ -994,6 +1006,7 @@ export class ChartView {
     this.main.attachPrimitive(this.sessionShading);
     c.panes()[0]?.setPreserveEmptyPane(true);
     this.applyScaleMode();
+    this._lastPriceLineColor = null;
     this.applyAlertLines();
     this.applyExtLine();
     for (const x of this.paperLines.values()) x.line = null;
@@ -1658,17 +1671,26 @@ export class ChartView {
       if (this.extLine) { try { this.main.removePriceLine(this.extLine); } catch { /* gone */ } this.extLine = null; }
       if (opts) this.extLine = this.main.createPriceLine(opts);
     }
-    const rthClose = Number.isFinite(this.meta?.price) ? this.meta.price : null;
+    const _inRth = _isUsRthCached();
+    if (!_inRth) this.rthLive = null;
+    const rthClose = (_inRth && Number.isFinite(this.rthLive)) ? this.rthLive
+      : (Number.isFinite(this.meta?.price) ? this.meta.price : null);
+    const lastBar = this.lastBar;
+    const barColor = (!lastBar || lastBar.close >= lastBar.open) ? CANDLES.up : CANDLES.down;
     const closeOpts = (!this.isCrypto && !this.replay && rthClose != null) && {
-      price: rthClose, color: '#26A69A', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
-      axisLabelVisible: true, title: 'Close',
+      price: rthClose, color: '#2962FF', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
+      axisLabelVisible: !_inRth, axisLabelColor: '#2962FF', axisLabelTextColor: '#FFFFFF',
+      title: _inRth ? '' : 'Close',
     };
     if (this.rthCloseLine && closeOpts) this.rthCloseLine.applyOptions(closeOpts);
     else {
       if (this.rthCloseLine) { try { this.main.removePriceLine(this.rthCloseLine); } catch { /* gone */ } this.rthCloseLine = null; }
       if (closeOpts) this.rthCloseLine = this.main.createPriceLine(closeOpts);
     }
-    this.main.applyOptions({ autoscaleInfoProvider: this.autoscaleWithExt });
+    if (this._lastPriceLineColor !== barColor) {
+      this._lastPriceLineColor = barColor;
+      this.main.applyOptions({ priceLineColor: barColor });
+    }
   }
 
   /** Autoscale that also fits the extended-hours price, so its line can't sit off-screen. */
@@ -1884,7 +1906,7 @@ export class ChartView {
       this.renderAll(true);
       this.updateTitle();
       this.applyAlertLines();
-      this.setExtended(null); // a new symbol starts without an extended-hours price
+      this.setExtended(null); this.rthLive = null; // a new symbol starts without an extended-hours price
       if (!this.replay && !/^(BINANCE|COINBASE|BYBIT|OKX|KRAKEN):/i.test(String(this.state.symbol || ''))) {
         const cleanSym = String(this.state.symbol || '').split(':').pop().replace(/^US\./i, '');
         if (cleanSym && !/[=^]|-USD$/i.test(cleanSym)) {
@@ -1910,7 +1932,13 @@ export class ChartView {
       this.hooks.onChange?.(this);
       f.subscribe({
         bars: (b) => { if (this.feed === f) this.applyBars(b); },
-        tick: (t) => { if (this.feed === f) this.applyTick(t); },
+        tick: (t) => {
+          if (this.feed !== f) return;
+          this.applyTick(t);
+          if (this.replay || this.isCrypto) return;
+          const last = this.bars[this.bars.length - 1]?.close;
+          if (Number.isFinite(last)) this.rthLive = last;
+        },
         status: (s) => { if (this.feed === f) this.setStatus(s); },
         extended: (x) => {
           if (this.feed !== f) return;
@@ -2000,7 +2028,7 @@ export class ChartView {
     if (this.destroyed || this.loadingOlder || !this.feed?.canLoadMore || !this.bars.length) return;
     const r = range || this.chart.timeScale().getVisibleLogicalRange();
     if (!r) return;
-    const ahead = this.feed.server === false ? 40 : Math.max(1000, 3 * (r.to - r.from));
+    const ahead = this.feed.server === false ? 40 : Math.max(150, Math.round(1.5 * (r.to - r.from)));
     if (r.from < ahead) this.loadOlder();
   }
 
@@ -2099,6 +2127,7 @@ export class ChartView {
     this.updateQuickTrade();
     this.updateToLatest();
     this.syncExtButton();
+    this.applyExtLine();
   }
 
   /**
@@ -2218,7 +2247,10 @@ export class ChartView {
     if (i < 0) return;
     this.dirtyFrom = Math.min(this.dirtyFrom, i);
     if (this.flushTimer) return;
-    const wait = Math.max(0, FLUSH_MS - (performance.now() - this.lastFlush));
+    if (document.hidden) return;
+    const isInactive = VIEWS.size > 1 && !this.el.classList.contains('active');
+    const flushMs = isInactive ? 600 : (VIEWS.size > 2 ? 250 : FLUSH_MS);
+    const wait = Math.max(0, flushMs - (performance.now() - this.lastFlush));
     this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(); }, wait);
   }
 
@@ -2232,12 +2264,20 @@ export class ChartView {
     try {
       if (this.state.chartType === 'heikin') for (let i = from; i < n; i++) this.ha[i] = heikinAshiAt(this.bars, this.ha, i);
       for (let i = from; i < n; i++) this.main.update(this.mainPoint(i), i < prevLen - 1);
-      for (const entry of this.live.values()) {
-        if (entry.script) { this.runScript(entry); continue; }
-        entry.out = entry.def.calc(this.bars, entry.inst.params, { tfSec: this.tf.sec });
-        entry.outLen = n;
-        for (const { plot, api } of entry.series) {
-          for (let i = from; i < n; i++) api.update(this.seriesPoint(entry, plot, i), i < prevLen - 1);
+      const nowMs = performance.now();
+      const barAdded = n !== prevLen;
+      const isInactivePane = VIEWS.size > 1 && !this.el.classList.contains('active');
+      const indEvery = isInactivePane ? 1500 : (VIEWS.size > 2 ? 800 : 300);
+      const runInds = barAdded || (nowMs - (this._lastIndCalc || 0) >= indEvery);
+      if (runInds) {
+        this._lastIndCalc = nowMs;
+        for (const entry of this.live.values()) {
+          if (entry.script) { this.runScript(entry); continue; }
+          entry.out = entry.def.calc(this.bars, entry.inst.params, { tfSec: this.tf.sec });
+          entry.outLen = n;
+          for (const { plot, api } of entry.series) {
+            for (let i = from; i < n; i++) api.update(this.seriesPoint(entry, plot, i), i < prevLen - 1);
+          }
         }
       }
       for (const e of this.compareEntries.values()) this.renderCompare(e);
@@ -2246,9 +2286,10 @@ export class ChartView {
       console.warn('Live update fell back to a full redraw:', e);
       this.renderAll(false);
     }
-    this.drawings.setBars(this.bars);
-    this.updateLegend(this.lastCrosshair);
+    if (this.drawings.items?.length) this.drawings.setBars(this.bars);
+    if (!document.hidden) this.updateLegend(this.lastCrosshair);
     this.updateQuickTrade();
+    this.applyExtLine();
     this.hooks.onUpdate?.(this);
   }
 
@@ -3142,8 +3183,7 @@ export class ChartView {
       }},
       { label: 'Remove All Drawings', danger: true, action: () => {
         try {
-          if (this.drawings?.clear) this.drawings.clear();
-          else if (this.drawings?.removeAll) this.drawings.removeAll();
+          this.clearDrawings();
         } catch {}
       }},
       { sep: true },

@@ -215,7 +215,7 @@ function renderPanel() {
 }
 
 export function openReplayReportModal(report = null) {
-  if (report && !((report.trades && report.trades.length > 0) || (report.totalTrades > 0))) return;
+  if (report && !((report.trades && report.trades.length > 0) || (report.stats?.totalTrades > 0))) return;
   const sec = document.getElementById('replay-report');
   if (!sec) return;
   if (report) { current = report; activeTab = 'current'; }

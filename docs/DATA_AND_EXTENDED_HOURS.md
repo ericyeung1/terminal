@@ -27,7 +27,7 @@
   - Bottom-right `.ext-toggle` pill on non-crypto charts (and right-click menu item `Extended Hours (EXT)`) toggles `extendedHours.on` (persisted in `localStorage`).
   - Controls intraday extended-hours **candles** (`prepost=1` on Yahoo, `extended_time=1` plus a merged `extended_time=2` call for overnight on Moomoo, covering 04:00–20:00 ET).
 - **Price Lines (`applyExtLine()`):**
-  - **Green dashed `Close` line (`#26A69A`):** Always shown on non-crypto charts at the regular-market close price (`meta.price`, seeded from `/api/yahoo/quotes`).
+  - **Dynamic `Close` / Live Price Line (`CANDLES.up` / `CANDLES.down`):** Shown on non-crypto charts at the live RTH price (during RTH) or regular-market close (`meta.price`, seeded from `/api/yahoo/quotes`) outside RTH. Automatically turns **green** (`CANDLES.up`) when the active bar is up (`close >= open`) and **red** (`CANDLES.down`) when the active bar is dropping (`close < open`), synced on both full renders and live ticks (including crypto `priceLineColor`).
   - **Red dashed `Pre` / `Post` line (`#E5484D`):** Always shown outside RTH at `ext.price` along with the legend readout, even when `EXT` candles are toggled off.
 - **Live Chart Streaming & Timezones:**
   - `YahooFeed.subscribe()` ignores out-of-RTH `REGULAR_SESSION` (`t.m === 1`) heartbeats for US equities, keeps updating `setExtended()` on all non-RTH ticks (even while building intraday extended-hours candles), and subscribes Moomoo charts to their clean ticker on `yahooLive`.
@@ -35,7 +35,7 @@
 
 ## Moomoo Overnight & Extended Sessions
 - **Overnight window:** 20:00-04:00 ET (Blue Ocean ATS), Sunday-Thursday. Needs US overnight quote permission on the Moomoo account; without it `overnight` data is missing or the call returns `permission_denied`.
-- **Quote push (`MoomooOAuthStreamer`, `server.mjs`):** besides `last_price` (`m: 1`), emits ticks from `data.pre_market` (`m: 0`), `data.after_market` (`m: 2`) and `data.overnight` (`m: 3`), using each object `price`, `volume` and `data_time_ms`. Objects older than 15 minutes are skipped. These feed Moomoo watchlist rows (`Ext` / `Ext%`) through `/api/moomoo-oauth/stream`. The chart red line still comes from `yahooLive`.
+- **Quote push (`MoomooOAuthStreamer`, `server.mjs`):** emits `data.pre_market` (`m: 0`), `data.after_market` (`m: 2`), and `data.overnight` (`m: 3`) independently of `last_price` (`m: 1`), using each object `price`, `volume` and `data_time_ms`. Objects older than 15 minutes are skipped. These feed Moomoo watchlist rows (`Ext` / `Ext%`) through `/api/moomoo-oauth/stream`. The chart red line still comes from `yahooLive`.
 - **Overnight candles (`moomooChart()`):** for US symbols with EXT on, a second `cur-kline` call with `extended_time=2` is merged into the `extended_time=1` bars (`moomooMergeBars`, keyed by `utcTime`). Failures are logged as `[Moomoo] overnight cur-kline failed:` and ignored. Live refreshes (`live=1`) include overnight too.
 - **Limit:** older paging (`history-kline`) still uses `extended_time=1`, so overnight bars are not backfilled past the latest `cur-kline` window (370 bars).
 - **Not implemented:** WebSocket `KLINE` push for live overnight candles (subscribe format not yet confirmed from the Moomoo docs).

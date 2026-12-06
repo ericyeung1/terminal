@@ -558,16 +558,22 @@ function usNames() {
 export const yahooLive = new YahooLive();
 
 
+const _NY_RTH_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+let _rthNowCache = { t: 0, v: true };
 function _isUsRthNow() {
+  const now = Date.now();
+  if (now - _rthNowCache.t < 15000) return _rthNowCache.v;
   try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
-    }).formatToParts(new Date());
+    const parts = _NY_RTH_FMT.formatToParts(new Date(now));
     const get = (t) => parts.find((p) => p.type === t)?.value;
     const wd = get('weekday');
-    if (wd === 'Sat' || wd === 'Sun') return false;
-    const mins = Number(get('hour')) * 60 + Number(get('minute'));
-    return mins >= 570 && mins < 960; // 09:30 to 16:00 ET
+    if (wd === 'Sat' || wd === 'Sun') { _rthNowCache = { t: now, v: false }; return false; }
+    const mins = (Number(get('hour')) % 24) * 60 + Number(get('minute'));
+    const v = mins >= 570 && mins < 960;
+    _rthNowCache = { t: now, v };
+    return v;
   } catch { return true; }
 }
 
@@ -723,7 +729,7 @@ class YahooFeed {
       } catch {
         if (!this.closed && !streaming) status('error');
       }
-      if (!this.closed) this.timer = setTimeout(poll, every);
+      if (!this.closed) this.timer = setTimeout(poll, (this.server && streaming && !this.tf.daily) ? 60000 : every);
     };
     status('connecting');
     this.timer = setTimeout(poll, every);

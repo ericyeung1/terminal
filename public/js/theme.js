@@ -10,11 +10,11 @@ export const PRESETS = {
   crimson: {
     name: t('theme.preset.crimson'),
     dark: {
-      accent: '#E5484D', bg: '#0F0F11', panel: '#17171A', border: '#26262B', text: '#E4E1E1', muted: '#8D898B',
+      accent: '#2962FF', bg: '#0F0F11', panel: '#17171A', border: '#26262B', text: '#E4E1E1', muted: '#9A969B',
       chartBg: '#0F0F11', grid: '#1B1B1F', scaleText: '#A8A4A6', crosshair: '#77737A', up: '#2EBD85', down: '#F6465D',
     },
     light: {
-      accent: '#D93A40', bg: '#FCFBFB', panel: '#FFFFFF', border: '#E8E4E4', text: '#1C1A1B', muted: '#77717A',
+      accent: '#2563EB', bg: '#FCFBFB', panel: '#FFFFFF', border: '#E8E4E4', text: '#1C1A1B', muted: '#6E6870',
       chartBg: '#FFFFFF', grid: '#F1EEEE', scaleText: '#1C1A1B', crosshair: '#9A949A', up: '#1E9E6A', down: '#E0384C',
     },
   },

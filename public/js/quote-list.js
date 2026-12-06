@@ -11,15 +11,15 @@ function _getWlCols() {
 function _applyWlCols(cols) {
   let st = document.getElementById('wl-dyn-cols');
   if (!st) { st = document.createElement('style'); st.id = 'wl-dyn-cols'; document.head.appendChild(st); }
-  const tracks = ['minmax(78px, 1fr)'];
-  if (cols.last) tracks.push('58px');
-  if (cols.chg) tracks.push('54px');
-  if (cols.ext) tracks.push('56px');
-  if (cols.extChg) tracks.push('52px');
-  if (cols.vol) tracks.push('50px');
-  const minW = 90 + (cols.last?62:0) + (cols.chg?58:0) + (cols.ext?60:0) + (cols.extChg?56:0) + (cols.vol?54:0);
+  const tracks = ['minmax(0, 1.35fr)'];
+  if (cols.last) tracks.push('minmax(0, 1fr)');
+  if (cols.chg) tracks.push('minmax(0, 0.95fr)');
+  if (cols.ext) tracks.push('minmax(0, 1fr)');
+  if (cols.extChg) tracks.push('minmax(0, 0.95fr)');
+  if (cols.vol) tracks.push('minmax(0, 0.95fr)');
+  const minW = 0;
   st.textContent = `
-    .wl-hdr, .wl-row { grid-template-columns: ${tracks.join(' ')} !important; min-width: ${minW}px !important; }
+    .wl-hdr, .wl-row { grid-template-columns: ${tracks.join(' ')} !important; min-width: 0 !important; }
     ${cols.last ? '' : '.wl-h-last, .wl-row .wl-price { display:none !important; }'}
     ${cols.chg ? '' : '.wl-h-chg, .wl-row .wl-chg { display:none !important; }'}
     ${cols.ext ? '' : '.wl-h-ext, .wl-row .wl-ext { display:none !important; }'}
@@ -69,7 +69,7 @@ function _openWlColPicker(btn) {
   pop.className = 'wl-col-pop';
   pop.style.cssText = 'position:fixed;z-index:99999;background:#161b22;color:#e6edf3;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:8px 10px;box-shadow:0 10px 28px rgba(0,0,0,0.55);font-size:12px;min-width:150px;';
   const defs = [['last','Last (RTH)'], ['chg','Chg %'], ['ext','Ext Price'], ['extChg','Ext %'], ['vol','Volume']];
-  pop.innerHTML = '<div style="font-weight:600;margin-bottom:6px;color:#94a3b8;font-size:11px;">Watchlist Columns</div>' +
+  pop.innerHTML = '<div style="font-weight:600;margin-bottom:6px;color:#94a3b8;font-size:11.5px;">Watchlist Columns</div>' +
     defs.map(([k, lbl]) => `<label style="display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer;"><input type="checkbox" data-col="${k}" ${cols[k] ? 'checked' : ''}><span>${lbl}</span></label>`).join('');
   document.body.appendChild(pop);
   const r = btn.getBoundingClientRect();
@@ -93,14 +93,14 @@ if (typeof document !== 'undefined' && !document.getElementById('wl-tv-cols-styl
   st.id = 'wl-tv-cols-style';
   st.textContent = `
     .wl-cols { display:none !important; }
-    #wl-list, .wl-list { overflow-x:auto; }
+    #wl-list, .wl-list { overflow-x:hidden !important; }
     .wl-hdr, .wl-row {
       display:grid !important;
-      grid-template-columns: minmax(78px, 1fr) 60px 54px 58px 54px 52px !important;
+      grid-template-columns: minmax(54px, 1fr) 46px 44px 46px 42px 44px !important;
       align-items:center;
-      gap:4px;
-      min-width:376px;
-      padding:4px 8px !important;
+      gap:2px !important;
+    min-width: 0 !important;
+    padding:3px 6px !important;
       position:relative;
     }
     .wl-hdr {
@@ -180,7 +180,6 @@ export class QuoteList {
         if (syms.length) this.stream.setSymbols(syms);
       }
     });
-    _initWlSidebarResize(el);
     el.addEventListener('click', (e) => {
       const cfg = e.target.closest('.wl-col-cfg');
       if (cfg) { e.stopPropagation(); _openWlColPicker(cfg); return; }
@@ -201,11 +200,6 @@ export class QuoteList {
         document.body.classList.remove('wl-open');
         document.getElementById('wl-btn')?.classList.remove('on');
         window.__wlMobNavSync?.();
-        window.dispatchEvent(new Event('resize'));
-      }
-      if (window.innerWidth <= 900 && document.body.classList.contains('wl-open')) {
-        document.body.classList.remove('wl-open');
-        document.getElementById('wl-btn')?.classList.remove('on');
         window.dispatchEvent(new Event('resize'));
       }
     });
@@ -241,7 +235,7 @@ export class QuoteList {
     if (!b) {
       b = document.createElement('div');
       b.className = 'wl-replay-badge';
-      b.style.cssText = 'font-size:11px;font-weight:600;color:#f59e0b;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:4px;padding:3px 8px;margin:4px 6px;display:flex;justify-content:space-between;align-items:center;';
+      b.style.cssText = 'font-size:11.5px;font-weight:600;color:#f59e0b;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:4px;padding:3px 8px;margin:4px 6px;display:flex;justify-content:space-between;align-items:center;';
       this.el.prepend(b);
     }
     const d = new Date(clock * 1000).toISOString().slice(0, 10);
@@ -446,15 +440,21 @@ export class QuoteList {
       }
     }
     if (volEl) volEl.textContent = _fmtWlVol(q.volume);
-    if (flash) {
-      price.classList.remove('flash-up', 'flash-down');
-      void price.offsetWidth;
-      price.classList.add(flash === 'up' ? 'flash-up' : 'flash-down');
-    }
-    if (extFlash && extEl) {
-      extEl.classList.remove('flash-up', 'flash-down');
-      void extEl.offsetWidth;
-      extEl.classList.add(extFlash === 'up' ? 'flash-up' : 'flash-down');
+    if (!document.hidden && (flash || (extFlash && extEl))) {
+      const now = performance.now();
+      if (now - (Number(row.dataset.lastFlash) || 0) >= 400) {
+        row.dataset.lastFlash = String(now);
+        if (flash) {
+          price.classList.remove('flash-up', 'flash-down');
+          void price.offsetWidth;
+          price.classList.add(flash === 'up' ? 'flash-up' : 'flash-down');
+        }
+        if (extFlash && extEl) {
+          extEl.classList.remove('flash-up', 'flash-down');
+          void extEl.offsetWidth;
+          extEl.classList.add(extFlash === 'up' ? 'flash-up' : 'flash-down');
+        }
+      }
     }
   }
 
@@ -468,14 +468,17 @@ export class QuoteList {
   wl.style.width = '';
   wl.style.minWidth = '';
   wl.style.maxWidth = '';
+  if (!localStorage.getItem('wl.width.v3')) { localStorage.removeItem('wl.width'); localStorage.setItem('wl.width.v3', '1'); }
+  if (!localStorage.getItem('wl.width.tv')) { localStorage.removeItem('wl.width'); localStorage.setItem('wl.width.tv', '1'); }
   const saved = Number(localStorage.getItem('wl.width'));
-  if (Number.isFinite(saved) && saved >= 240 && saved <= 760) {
+  if (Number.isFinite(saved) && saved >= 200 && saved <= 640) {
     document.documentElement.style.setProperty('--wl-w', saved + 'px');
   }
   const handle = document.createElement('div');
   handle.className = 'wl-splitter';
   handle.title = 'Drag left or right to resize Watchlist; double-click to auto-fit';
   wl.prepend(handle);
+
   const _autoFitWl = () => {
     const nodes = Array.from(wl.querySelectorAll('.wl-hdr, .wl-row'))
       .filter((n) => n.offsetParent !== null);
@@ -483,7 +486,7 @@ export class QuoteList {
     for (const node of nodes) {
       needed = Math.max(needed, node.scrollWidth || 0);
     }
-    const next = Math.max(240, Math.min(760, Math.round(needed + 18)));
+    const next = Math.max(200, Math.min(640, Math.round(needed + 18)));
     document.documentElement.style.setProperty('--wl-w', next + 'px');
     localStorage.setItem('wl.width', String(next));
     window.dispatchEvent(new Event('resize'));
@@ -499,7 +502,7 @@ export class QuoteList {
     const startX = e.clientX;
     const startW = wl.getBoundingClientRect().width;
     const onMove = (ev) => {
-      const next = Math.max(240, Math.min(760, Math.round(startW + (startX - ev.clientX))));
+      const next = Math.max(200, Math.min(640, Math.round(startW + (startX - ev.clientX))));
       document.documentElement.style.setProperty('--wl-w', next + 'px');
       localStorage.setItem('wl.width', String(next));
       window.dispatchEvent(new Event('resize'));
@@ -545,7 +548,7 @@ export class QuoteList {
   };
   window.__wlMobNavSync = sync;
 
-  if (window.innerWidth <= 640) {
+  if (window.innerWidth <= 640 && !/(^|[#&])s=/.test(location.hash)) {
     document.body.classList.add('wl-open');
     document.getElementById('wl-btn')?.classList.add('on');
   }

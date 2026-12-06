@@ -195,7 +195,7 @@ export class Screener {
       const asOf = Math.floor(window.__wicklineReplayClock || 0);
       if (asOf > 0 && (!this.data || !this.data.simulated || this.data.asOf !== asOf)) {
         const dStr = new Date(asOf * 1000).toISOString().slice(0, 10);
-        this.body.innerHTML = `<div class="st-empty"><b>Simulated Screener (${dStr})</b><span>Scanning historical bars up to ${dStr}�K</span></div>`;
+        this.body.innerHTML = `<div class="st-empty"><b>Simulated Screener (${dStr})</b><span>Scanning historical bars up to ${dStr}...</span></div>`;
       }
       const q = asOf > 0 ? `market=${encodeURIComponent(market)}&asOf=${asOf}` : `market=${encodeURIComponent(market)}`;
       const r = await fetch(apiUrl(`api/screener?${q}`));
@@ -227,7 +227,7 @@ export class Screener {
       badge.style.cssText = 'margin-left:8px;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(245,158,11,0.18);color:#f59e0b;border:1px solid rgba(245,158,11,0.45);';
       hdr.appendChild(badge);
     }
-    badge.textContent = `REPLAY �P ${day}`;
+    badge.textContent = `REPLAY · ${day}`;
   }
 
   onChange(e) {
