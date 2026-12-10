@@ -1,5 +1,16 @@
-// Declarative YAML & JSON Strategy / Pine-style Backtest Engine.
+// Declarative YAML & JSON Strategy / Pine-style + ApexSwing Lab Backtest Engine.
 // Zero-dependency pure ES module: runs identically in the Web Worker, browser UI, and Node tests.
+
+import {
+  isApexSwingSpec,
+  validateApexSwingSpec,
+  buildSingleSymbolBacktestConfig,
+  extractAutoPlots,
+  specNeedsBenchmark,
+  benchmarkSymbolFor,
+} from './apexswing-rules.js';
+import { runValidationSuite } from './apexswing-portfolio.js';
+import { runBacktest } from './backtest.js';
 
 export class SpecError extends Error {
   constructor(message, { line = null } = {}) {
@@ -20,6 +31,11 @@ const SPEC_TOP_KEYS = new Set([
   'strategy', 'indicator', 'settings', 'capital', 'commission', 'slippage',
   'inputs', 'params', 'indicators', 'series', 'plots', 'hlines', 'fills',
   'markers', 'entries', 'closes', 'exits', 'rules',
+  // ApexSwing Lab 6-section YAML/JSON top-level keys
+  'strategy_id', 'metadata', 'thesis', 'direction', 'universe', 'timeframe',
+  'data_start', 'data_end', 'entry', 'entry_rules', 'long_entry', 'short_entry',
+  'exit', 'exit_rules', 'long_exit', 'short_exit', 'risk', 'position_management',
+  'risk_management', 'costs', 'validation', 'initial_capital',
 ]);
 
 /** Detects whether script text is 'json', 'yaml', or 'js'. */
@@ -66,14 +82,31 @@ export function isStrategyCode(source) {
   try {
     const obj = parseSpecDocument(s, fmt);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    if (isApexSwingSpec(obj)) return true;
     if (String(obj.type || '').toLowerCase() === 'indicator' && !obj.entries && !obj.rules && !obj.strategy) {
       return false;
     }
     return Boolean(obj.strategy || obj.entries || obj.rules || obj.exits || String(obj.type || '').toLowerCase() === 'strategy');
   } catch {
-    return /\b(?:strategy|entries|exits|rules)\s*:|"(?:strategy|entries|exits|rules)"\s*:/.test(s);
+    return /\b(?:strategy|strategy_id|entries|entry|exits|exit|rules|risk|costs|validation)\s*:|"(?:strategy|strategy_id|entries|entry|exits|exit|rules|risk|costs|validation)"\s*:/.test(s);
   }
 }
+
+/** True when YAML/JSON code uses ApexSwing benchmark primitives (`market_above_sma`, `market_ema_uptrend`, `min_rs_rating`). */
+export function strategyNeedsBenchmark(source) {
+  const fmt = detectScriptFormat(source);
+  if (fmt === 'js') return false;
+  try {
+    const obj = parseSpecDocument(source, fmt);
+    if (!isApexSwingSpec(obj)) return false;
+    const validated = validateApexSwingSpec(obj);
+    return specNeedsBenchmark(validated);
+  } catch {
+    return /\b(?:market_above_sma|market_ema_uptrend|min_rs_rating)\b/.test(String(source || ''));
+  }
+}
+
+export { benchmarkSymbolFor };
 
 // ---------------------------------------------------------------------------
 // Zero-dependency YAML 1.2 subset parser (mappings, sequences, flow, comments, block scalars)
@@ -790,11 +823,13 @@ function makeEnv(api) {
       return isSeries(v) ? v : Boolean(v);
     }
     if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
-      if (Array.isArray(cond.all)) {
-        return cond.all.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) && Boolean(b)));
+      if (Array.isArray(cond.all) || Array.isArray(cond.and)) {
+        const list = cond.all || cond.and;
+        return list.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) && Boolean(b)));
       }
-      if (Array.isArray(cond.any)) {
-        return cond.any.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) || Boolean(b)));
+      if (Array.isArray(cond.any) || Array.isArray(cond.or)) {
+        const list = cond.any || cond.or;
+        return list.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) || Boolean(b)));
       }
       if (cond.not !== undefined) {
         const inner = evalCondition(cond.not);
@@ -805,8 +840,19 @@ function makeEnv(api) {
           return builtinFns[crossOp](resolveValue(cond[crossOp][0]), resolveValue(cond[crossOp][1]));
         }
       }
+      const shortCmp = { above: '>', below: '<', atLeast: '>=', atMost: '<=' };
+      for (const [k, op] of Object.entries(shortCmp)) {
+        if (Array.isArray(cond[k]) && cond[k].length === 2) {
+          return evalAst({
+            type: 'bin', op,
+            left: { type: 'lit', value: resolveValue(cond[k][0]) },
+            right: { type: 'lit', value: resolveValue(cond[k][1]) },
+          });
+        }
+      }
       const opMap = {
-        '>': '>', gt: '>', '>=': '>=', gte: '>=', '<': '<', lt: '<', '<=': '<=', lte: '<=',
+        '>': '>', gt: '>', above: '>', '>=': '>=', gte: '>=', atleast: '>=',
+        '<': '<', lt: '<', below: '<', '<=': '<=', lte: '<=', atmost: '<=',
         '==': '==', eq: '==', '!=': '!=', neq: '!=',
         crossover: 'crossover', crossunder: 'crossunder', cross: 'cross',
       };
@@ -894,10 +940,112 @@ function computeIndicator(def, api, env) {
     result = len !== undefined ? fn(src, env.resolveNum(len)) : fn(src);
   }
 
-  if (def.shift !== undefined && env.isSeries(result)) {
+  if (def.output && result && typeof result === 'object' && Object.hasOwn(result, def.output)) {
+    result = result[def.output];
+  }
+  if (def.bars !== undefined && fnName === 'shift') {
+    result = env.shiftSeries(env.resolveValue(def.source ?? 'close'), env.resolveNum(def.bars, 0));
+  } else if (def.shift !== undefined && env.isSeries(result)) {
     result = env.shiftSeries(result, env.resolveNum(def.shift, 0));
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Execute ApexSwing Lab 6-Section Declarative YAML/JSON Strategy
+// ---------------------------------------------------------------------------
+
+function executeApexSwingSpec(rawSpec, api) {
+  const validated = validateApexSwingSpec(rawSpec);
+  const bars = api._bars || Array.from({ length: api.n }, (_, i) => ({
+    time: api.time[i],
+    open: api.open[i],
+    high: api.high[i],
+    low: api.low[i],
+    close: api.close[i],
+    volume: api.volume[i],
+  }));
+  const benchmarkBars = api._benchmarkBars || null;
+
+  if (specNeedsBenchmark(validated) && !benchmarkBars?.length) {
+    const benchSym = benchmarkSymbolFor(api.symbol, validated.metadata.universe);
+    api.log(`Benchmark ${benchSym} bars not loaded; market regime / RS rules evaluated without benchmark data.`);
+  }
+
+  const config = buildSingleSymbolBacktestConfig(validated, bars, {
+    symbol: api.symbol || validated.metadata.universe[0] || '',
+    benchmarkBars,
+  });
+
+  api.strategy(validated.metadata.name, {
+    shortName: validated.metadata.strategy_id.slice(0, 30),
+    overlay: rawSpec.overlay !== false,
+    capital: config.props.initialCapital,
+    size: { percent: config.props.sizeValue },
+    commission: 0,
+    slippage: 0,
+    pyramiding: 1,
+    fillOn: 'open',
+    ...config.props,
+  });
+
+  api._setApexMeta?.({
+    strategyId: validated.metadata.strategy_id,
+    thesis: validated.metadata.thesis,
+    direction: validated.metadata.direction,
+    universe: validated.metadata.universe,
+    timeframe: validated.metadata.timeframe || '',
+    dataStart: validated.metadata.data_start || '',
+    dataEnd: validated.metadata.data_end || '',
+    positionSizing: validated.risk.position_sizing || 'percent_equity',
+    intrabarOrder: validated.risk.intrabar_fill_order,
+    maxOpenPositions: validated.risk.max_open_positions ?? 1,
+    needsBenchmark: specNeedsBenchmark(validated),
+    hasBenchmark: Boolean(benchmarkBars?.length),
+  });
+
+  // Auto-plot price-scale indicators referenced in rules so users see them directly on the chart
+  const autoPlots = extractAutoPlots(validated, config.ctx);
+  for (const p of autoPlots) {
+    api.plot(p.series, { title: p.title, color: p.color, style: p.style });
+  }
+
+  for (const e of config.rules.entries) {
+    api.strategy.entry(e.id, e.dir, e.when);
+  }
+  for (const c of config.rules.closes) {
+    api.strategy.close(c.id, c.when, { requireMinProfitPct: c.requireMinProfitPct });
+  }
+  for (const x of config.rules.exits) {
+    api.strategy.exit(x);
+  }
+
+  if (validated.validation && api._setValidation) {
+    api._setValidation((mergedProps, tfSec) => {
+      const sliceRun = (startIdx, endIdx) => {
+        const subBars = bars.slice(startIdx, endIdx + 1);
+        const subRules = {
+          entries: config.rules.entries.map((e) => ({
+            ...e,
+            when: Array.isArray(e.when) ? e.when.slice(startIdx, endIdx + 1) : e.when,
+          })),
+          closes: config.rules.closes.map((c) => ({
+            ...c,
+            when: Array.isArray(c.when) ? c.when.slice(startIdx, endIdx + 1) : c.when,
+          })),
+          exits: config.rules.exits,
+        };
+        const subProps = {
+          ...mergedProps,
+          dataStartTs: null,
+          dataEndTs: null,
+          atrSeries: mergedProps.atrSeries ? mergedProps.atrSeries.slice(startIdx, endIdx + 1) : null,
+        };
+        return runBacktest(subBars, subRules, subProps, null, tfSec);
+      };
+      return runValidationSuite(bars, sliceRun, validated.validation);
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -907,6 +1055,10 @@ function computeIndicator(def, api, env) {
 export function executeStrategySpec(spec, api) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new SpecError('Strategy document must be a YAML mapping or JSON object');
+  }
+  if (isApexSwingSpec(spec)) {
+    executeApexSwingSpec(spec, api);
+    return;
   }
 
   const stratCfg = (spec.strategy && typeof spec.strategy === 'object') ? spec.strategy : {};
@@ -1050,7 +1202,7 @@ export function executeStrategySpec(spec, api) {
     if (!e || typeof e !== 'object') throw new SpecError(`entries[${idx}] must be an object`);
     const side = e.side ?? e.direction ?? e.dir ?? e.action;
     if (!side) throw new SpecError(`entries[${idx}] requires "side" ("long" or "short")`);
-    const id = e.id || (String(side).toLowerCase() === 'short' || String(side).toLowerCase() === 'sell' ? `Short ${idx + 1}` : `Long ${idx + 1}`);
+    const id = e.id || e.name || (String(side).toLowerCase() === 'short' || String(side).toLowerCase() === 'sell' ? `Short ${idx + 1}` : `Long ${idx + 1}`);
     const when = env.evalCondition(e.when ?? e.condition ?? true);
     const qty = e.qty != null ? env.resolveNum(e.qty) : undefined;
     api.strategy.entry(id, side, when, { qty, comment: e.comment });
@@ -1061,7 +1213,7 @@ export function executeStrategySpec(spec, api) {
     const c = closes[idx];
     if (!c || typeof c !== 'object') throw new SpecError(`closes[${idx}] must be an object`);
     const when = env.evalCondition(c.when ?? c.condition ?? true);
-    api.strategy.close(c.id ?? c.from ?? null, when);
+    api.strategy.close(c.id ?? c.name ?? c.from ?? null, when);
   }
 
   let maxBars = env.resolveNum(stratCfg.maxBars ?? spec.maxBars, 0);

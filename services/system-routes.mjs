@@ -2,12 +2,16 @@ export function createSystemRoutes({
   VERSION,
   moomooOAuthStreamer,
   historyEnabled,
+  listModules = () => [],
+  getEmbedAllowedOrigins = () => [],
   sendJson,
 }) {
   function handleHealth(res) {
+    const embedAllowedOrigins = getEmbedAllowedOrigins();
     return sendJson(res, 200, {
       app: 'wickline',
       version: VERSION,
+      apiVersion: 'v1',
       features: [
         'yahoo',
         'stream',
@@ -20,6 +24,8 @@ export function createSystemRoutes({
         'cryptocap',
         ...(historyEnabled() ? ['history'] : []),
       ],
+      modules: listModules(),
+      ...(embedAllowedOrigins.length ? { embedAllowedOrigins } : {}),
     });
   }
 

@@ -1,9 +1,16 @@
 node_modules
 .git
 .github
+.aistudio
+.playwright-cli
+_archive
+backups
 dist
 release
 build-output
+test
+*.bak
+apply-moomoo-*.mjs
 *.exe
 *.dmg
 *.AppImage

@@ -5,13 +5,7 @@ import { openPublish } from './community.js';
 import { $, esc, store } from './util.js';
 import { t, locale } from './i18n.js';
 import { askConfirm } from './confirm-dialog.js';
-import { looksLikeSpec, SPEC_YAML_EXAMPLE, SPEC_JSON_EXAMPLE } from './spec-compiler.js';
-
-// Strategy templates written as YAML / JSON (appended, so the indexes of the other templates don't change).
-if (!TEMPLATES.some((tpl) => tpl.code === SPEC_YAML_EXAMPLE)) {
-  TEMPLATES.push({ label: 'EMA Cross (YAML)', name: 'EMA Cross (YAML)', code: SPEC_YAML_EXAMPLE });
-  TEMPLATES.push({ label: 'RSI Mean Reversion (JSON)', name: 'RSI Mean Reversion (JSON)', code: SPEC_JSON_EXAMPLE });
-}
+import { isStrategyCode } from './strategy-spec.js';
 
 const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'of', 'in', 'new',
   'true', 'false', 'null', 'undefined', 'NaN', 'break', 'continue', 'typeof', 'switch', 'case', 'default', 'do',
@@ -21,7 +15,7 @@ const API = new Set(['strategy', 'indicator', 'input', 'plot', 'hline', 'fill', 
   'iff', 'rgba', 'timeframe', 'symbol', 'Math']);
 
 function highlight(code) {
-  const re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g;
+  const re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*)|('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g;
   let out = '', last = 0, m;
   while ((m = re.exec(code))) {
     out += esc(code.slice(last, m.index));
@@ -88,10 +82,11 @@ strategy.exit({ stopLoss: 2, takeProfit: 4 })</pre>
 <p>${t('ed.doc.strategyOrders')}</p>
 <p>${t('ed.doc.onBar')}</p>
 <p class="ed-note">${t('ed.doc.fills')}</p>
-<h4>JSON / YAML strategies</h4>
-<p>Instead of code, a strategy can be written as JSON or YAML (start from New &rarr; EMA Cross (YAML) or RSI Mean Reversion (JSON)). Top-level keys: <code>name capital commission size overlay inputs indicators plots hlines entries closes exits</code>.</p>
-<p>Indicators: <code>sma ema wma rma hma dema tema linreg stdev sum highest lowest change mom roc rsi zscore percentrank</code> (source, length), <code>atr mfi wpr</code> (length), <code>tr obv vwap</code>, <code>shift</code> (source, bars), <code>macd</code> (fast, slow, signal, output: macd|signal|hist), <code>supertrend</code> (factor, length, output: value|direction). A length can be a number or the name of an input.</p>
-<p>Conditions: <code>crossover crossunder above below atLeast atMost</code> take two values, like <code>{ crossover: [fast, slow] }</code>; combine them with <code>and</code> / <code>or</code> (a list) and <code>not</code>. Exits: <code>stopLoss takeProfit trailing</code>.</p>
+<h4>Declarative YAML / JSON Strategies (ApexSwing Lab Parity)</h4>
+<p>Write strategies declaratively in YAML or JSON (start from New &rarr; <b>ApexSwing Trend Swing (YAML)</b> or <b>ApexSwing Crypto Momentum (JSON)</b>). Six sections: <code>metadata</code> (<code>strategy_id name thesis direction universe timeframe data_start data_end</code>), <code>entry</code>/<code>exit</code> (<code>require_all</code>, <code>any_of</code>), <code>risk</code>, <code>costs</code>, and <code>validation</code>.</p>
+<p>Condition primitives: <code>close_above_sma close_below_sma close_above_ema close_below_ema ema_fast_above_slow rsi_below rsi_above rsi2_below rsi2_above stoch_k_crosses_above stoch_k_crosses_below stoch_k_above stoch_k_below adx_above macd_above_signal macd_histogram_turns_negative macd_histogram_turns_positive price_breaks_donchian_high price_breaks_donchian_low close_below_bb_lower close_above_bb_upper volume_above_sma_mult prior_momentum_min_pct volatility_contraction_max_ratio market_above_sma market_ema_uptrend min_rs_rating time_stop_days require_min_profit_pct</code>.</p>
+<p>Risk &amp; sizing: <code>position_sizing</code> (<code>fixed_dollar_risk</code>, <code>percent_equity_risk</code>, <code>fixed_dollar_notional</code>, <code>fixed_shares</code>, <code>volatility_atr</code>), <code>risk_per_trade max_position_pct_equity max_open_positions daily_loss_limit_pct stop_loss_pct take_profit_pct trailing_stop_pct scale_out_pct scale_out_at_r scale_out_after_days move_stop_to_breakeven_at_r intrabar_fill_order</code> (<code>stop_first</code> | <code>target_first</code>).</p>
+<p>Costs &amp; validation: <code>commission_per_share commission_bps slippage_bps borrow_fee_annual_pct</code>, plus <code>validation.walk_forward</code> (<code>train_window test_window step mode purge_bars embargo_bars</code>) and <code>validation.holdout.last_pct</code>. Equities annualize on 252 trading days; crypto on 365 days.</p>
 <h4>${t('ed.doc.helpers')}</h4>
 <p>${t('ed.doc.helpersText')}</p>
 <p class="ed-note">${t('ed.doc.sandbox')}</p>`;
@@ -138,7 +133,7 @@ export class ScriptEditor {
     // New script menu
     const menu = $('#ed-new-menu');
     // Two groups, so a signals indicator is never mistaken for a strategy that can be backtested.
-    const isStrategy = (tpl) => /^\s*strategy\(/m.test(tpl.code) || looksLikeSpec(tpl.code);
+    const isStrategy = (tpl) => isStrategyCode(tpl.code);
     const item = (tpl) => `<button class="layout-opt" data-tpl="${TEMPLATES.indexOf(tpl)}">${esc(tpl.label)}</button>`;
     const group = (title, note, list) => `<div class="menu-title">${esc(title)}<small>${esc(note)}</small></div>${list.map(item).join('')}`;
     menu.innerHTML = group(t('ed.new.indicators'), t('ed.new.indicatorsNote'), TEMPLATES.filter((tpl) => !isStrategy(tpl)))

@@ -47,6 +47,7 @@ test('parseEmbedParams extracts and validates symbol, timeframe, theme, and mode
     tf: '4h',
     style: 'obsidian',
     mode: 'dark',
+    replayTime: null,
   });
   assert.deepEqual(parseEmbedParams('?embed=0&s=<script>&tf=99999x&theme=bad&mode=nope'), {
     embed: false,
@@ -54,6 +55,7 @@ test('parseEmbedParams extracts and validates symbol, timeframe, theme, and mode
     tf: null,
     style: null,
     mode: null,
+    replayTime: null,
   });
 });
 

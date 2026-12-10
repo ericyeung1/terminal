@@ -21,14 +21,16 @@ test('getAvailableProviders detects configured keys without leaking secrets', ()
   };
   const out = getAvailableProviders(env);
   assert.equal(out.defaultProvider, 'gemini');
-  assert.equal(out.providers.length, 3);
-  assert.equal(out.providers[0].id, 'gemini');
-  assert.equal(out.providers[0].available, true);
-  assert.equal(out.providers[1].id, 'groq');
-  assert.equal(out.providers[1].available, false);
-  assert.equal(out.providers[1].defaultModel, 'llama-3.1-8b-instant');
-  assert.equal(out.providers[2].id, 'openrouter');
-  assert.equal(out.providers[2].available, true);
+  assert.equal(out.providers.length, 4);
+  const byId = Object.fromEntries(out.providers.map((p) => [p.id, p]));
+  assert.equal(byId.omniroute.available, false);
+  assert.equal(byId.gemini.available, true);
+  assert.equal(byId.groq.available, false);
+  assert.equal(byId.groq.defaultModel, 'llama-3.1-8b-instant');
+  assert.equal(byId.openrouter.available, true);
+
+  const withOmni = getAvailableProviders({ OMNIROUTE_BASE_URL: 'http://localhost:20128/v1' });
+  assert.equal(withOmni.defaultProvider, 'omniroute');
 
   const serialized = JSON.stringify(out);
   assert.ok(!serialized.includes('secret-gem-123'));

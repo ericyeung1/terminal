@@ -5,7 +5,6 @@ import { sanitizeResult } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
 import { isStrategyCode } from './strategy-spec.js';
 import { t } from './i18n.js';
-import { looksLikeSpec, compileSpec } from './spec-compiler.js';
 
 const KEY = 'wickline.scripts';
 const TIMEOUT_MS = 3000;
@@ -146,11 +145,7 @@ class ScriptEngine {
    * it may run (a backtest over a long date range needs more than a chart's few seconds).
    */
   run(code, bars, inputs = {}, ctx = {}, key = null, { timeoutMs = TIMEOUT_MS } = {}) {
-    let src = String(code ?? '');
-    // A JSON/YAML strategy description is turned into the equivalent script first; everything after is unchanged.
-    if (looksLikeSpec(src)) {
-      try { src = compileSpec(src); } catch (e) { return Promise.reject(new ScriptError(String(e.message).slice(0, 300))); }
-    }
+    const src = String(code ?? '');
     const k = key == null || key === '' ? codeKey(src) : `script:${key}`;
     return new Promise((resolve, reject) => {
       // The bars are packed now, so a run that has to wait for a worker still uses the bars of this moment.
@@ -812,6 +807,124 @@ closes:
 exits:
   - stopLoss: $stopLoss
     takeProfit: $takeProfit
+`,
+  },
+  {
+    label: 'ApexSwing Trend Swing (YAML)',
+    code: `# ApexSwing Lab 6-section declarative YAML strategy
+strategy_id: apex_trend_swing_v1
+name: ApexSwing Trend Swing (YAML)
+thesis: Enter long on trend alignment + MACD rising inflection with partial scale-out and breakeven stop.
+direction: long
+universe: [AAPL, NVDA, MSFT]
+timeframe: 1d
+
+entry:
+  require_all:
+    - ema_fast_above_slow: true
+    - macd_histogram_turns_positive: true
+    - close_above_sma: 20
+
+exit:
+  any_of:
+    - macd_histogram_turns_negative: true
+    - close_below_ema: 21
+  time_stop_days: 20
+
+risk:
+  initial_capital: 100000
+  position_sizing: percent_equity_risk
+  risk_per_trade: 1.0
+  max_position_pct_equity: 25
+  max_open_positions: 1
+  daily_loss_limit_pct: 3.0
+  stop_loss_pct: 3.0
+  take_profit_pct: 9.0
+  scale_out_pct: 50
+  scale_out_at_r: 1.5
+  move_stop_to_breakeven_at_r: 1.0
+  intrabar_fill_order: stop_first
+
+costs:
+  commission_per_share: 0.005
+  slippage_bps: 5
+  borrow_fee_annual_pct: 0
+
+validation:
+  walk_forward:
+    train_window: 160
+    test_window: 60
+    step: 60
+    mode: rolling
+    purge_bars: 5
+    embargo_bars: 2
+  holdout:
+    last_pct: 20
+`,
+  },
+  {
+    label: 'ApexSwing Crypto Momentum (JSON)',
+    code: `{
+  "strategy_id": "apex_crypto_momentum_v1",
+  "name": "ApexSwing Crypto Momentum (JSON)",
+  "thesis": "Donchian & Stoch RSI crypto swing strategy with 10 bps fees and 365-day annualization.",
+  "direction": "long",
+  "universe": ["BTC-USD", "ETH-USD"],
+  "timeframe": "4h",
+  "entry": {
+    "any_of": [
+      {
+        "require_all": [
+          { "ema_fast_above_slow": true },
+          { "stoch_k_crosses_above": 25 }
+        ]
+      },
+      {
+        "require_all": [
+          { "price_breaks_donchian_high": 20 },
+          { "adx_above": 15 }
+        ]
+      }
+    ]
+  },
+  "exit": {
+    "any_of": [
+      { "stoch_k_crosses_below": 80 },
+      { "price_breaks_donchian_low": 10 }
+    ],
+    "require_min_profit_pct": 0.5
+  },
+  "risk": {
+    "initial_capital": 50000,
+    "position_sizing": "fixed_dollar_risk",
+    "risk_per_trade": 500,
+    "max_position_pct_equity": 50,
+    "max_open_positions": 1,
+    "stop_loss_pct": 4.0,
+    "trailing_stop_pct": 6.0,
+    "scale_out_pct": 50,
+    "scale_out_at_r": 2.0,
+    "move_stop_to_breakeven_at_r": 1.0,
+    "intrabar_fill_order": "stop_first"
+  },
+  "costs": {
+    "commission_bps": 10,
+    "slippage_bps": 5
+  },
+  "validation": {
+    "walk_forward": {
+      "train_window": 180,
+      "test_window": 60,
+      "step": 60,
+      "mode": "anchored",
+      "purge_bars": 4,
+      "embargo_bars": 2
+    },
+    "holdout": {
+      "last_pct": 20
+    }
+  }
+}
 `,
   },
 ].map((tpl) => ({ ...tpl, name: isStrategyCode(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));

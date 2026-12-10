@@ -18,23 +18,31 @@ import { chartBucketUtc, yahooChart, DAY } from './services/yahoo-chart.mjs';
 import { technicals, buildRow, insights } from './lib/screener.mjs';
 import { createCalendar } from './services/calendar.mjs';
 import { createScreener } from './services/screener.mjs';
-import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
+import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.ts';
 import { HEATMAP_MARKETS, heatmapMarket, marketStocks } from './lib/heatmap-markets.mjs';
-import { metalFutures } from './lib/search-aliases.mjs';
+import { metalFutures } from './lib/search-aliases.ts';
 import { optionsQuery, optionsBody } from './lib/options.mjs';
-import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
+import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.ts';
 import { parseTf, basePlan, aggregateSessions, sessionStart } from './public/js/timeframes.js';
-import { offsetAt } from './lib/tz.mjs';
+import { offsetAt } from './lib/tz.ts';
 import { History } from './lib/history.mjs';
 import { CryptocapStore } from './lib/cryptocap.mjs';
-import { monthOf } from './lib/history-store.mjs';
-import { alpacaSymbol, alpacaBars, inUsSession, isBinanceProvider } from './lib/history-sources.mjs';
+import { monthOf } from './lib/history-store.ts';
+import { alpacaSymbol, alpacaBars, inUsSession, isBinanceProvider } from './lib/history-sources.ts';
 import os from 'node:os';
 import { sendJson } from './http/respond.mjs';
+import { createModuleRegistry } from './http/module-registry.ts';
+import {
+  parseOriginAllowlist,
+  normalizeApiPath,
+  isPrivateRoute,
+  resolvePrivateCorsOrigin,
+  checkApiToken,
+} from './http/security.ts';
 import { logger } from './observability/logger.mjs';
 import { metrics } from './observability/metrics.mjs';
 import { requestContext, finishRequestLogging } from './observability/request-logging.mjs';
-import MemoryCache from './cache/memory-cache.mjs';
+import { communityFile, isCommunityPath } from './lib/community.mjs';
 import { MIME, SCRIPT_WORKER_CSP, PAGE_CONNECT_SRC, PAGE_CSP, YAHOO_HOSTS } from './config/constants.mjs';
 import { ROOT, PUBLIC_DIR, PORT, HOST } from './config/runtime.mjs';
 
@@ -80,15 +88,7 @@ const { loadUniverse, universe } = createUniverse({ fetchUsList, gzipSync });
 // computed in the background and kept for a few hours.
 // ---------------------------------------------------------------------------
 
-const SCREENER_SIZE = 3000; // stocks covered, largest by market cap
-const TECH_SIZE = 1500; // how many of them get the trend metrics
 const TECH_TTL = 6 * 3600 * 1000;
-const QUOTE_FIELDS = [
-  'shortName', 'regularMarketPrice', 'regularMarketChangePercent', 'regularMarketVolume', 'regularMarketOpen',
-  'regularMarketPreviousClose', 'averageDailyVolume10Day', 'averageDailyVolume3Month', 'marketCap', 'fiftyDayAverage',
-  'twoHundredDayAverage', 'fiftyTwoWeekHigh', 'fiftyTwoWeekLow', 'fiftyTwoWeekChangePercent', 'trailingPE',
-  'earningsTimestamp', 'earningsTimestampStart', 'averageAnalystRating', 'preMarketChangePercent', 'postMarketChangePercent', 'marketState',
-].join(',');
 
 import { getYahooSession, yahooQuoteBatch, chunks, mapLimit } from './providers/yahoo-session.mjs';
 
@@ -97,49 +97,6 @@ const { quoteCaches, screenerQuotes } = createScreenerQuotes({ yahooQuoteBatch, 
 
 import { createTechnicals } from './services/technical.mjs';
 const { techCache, refreshTechnicals } = createTechnicals({ TECH_TTL, technicals, mapLimit, chunks, YAHOO_HOSTS, UA });
-
-/** The screener's markets: 'us' (Nasdaq's full list), or a stock market of the heatmap (its largest companies). */
-const isScreenerMarket = (m) => m === 'us' || (Object.hasOwn(HEATMAP_MARKETS, m) && m !== 'crypto');
-
-
-const screenerCache = new MemoryCache({ namespace: 'screener', defaultTtlMs: 30000, limit: Infinity }); // market -> { t, body }
-async function screener(market = 'us') {
-  const hit = screenerCache.get(market);
-  if (hit) return hit.body;
-  let top, money = {};
-  if (market === 'us') {
-    const { rows: all } = await loadUniverse('us-stocks');
-    top = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, SCREENER_SIZE);
-  } else {
-    const list = await marketStocks(market, { getYahooSession, getUsCountries });
-    top = list.rows;
-    // Prices and caps stay in the market's currency; fx (dollars per unit) lets the size filter work in dollars.
-    money = { cur: list.cur, capCur: list.capCur, fx: (await fxRates())[list.capCur] ?? null };
-  }
-  const symbols = top.map((r) => r.s);
-  refreshTechnicals(market, symbols.slice(0, TECH_SIZE));
-  const quotes = await screenerQuotes(market, symbols);
-  const now = Date.now() / 1000;
-  const rows = top.map((b) => {
-    const row = buildRow(b, quotes.map.get(b.s), techCache.get(b.s)?.tech, now);
-    if (market !== 'us' && b.n) row.n = b.n; // the list's full names (Yahoo's short ones abroad are often cut or in capitals)
-    return row;
-  });
-  const info = insights(rows);
-  for (const r of rows) { delete r.sma50; delete r.sma200; delete r.hi52; delete r.lo52; delete r.hi20; delete r.lo20; }
-  const techTotal = Math.min(TECH_SIZE, symbols.length);
-  const body = gzipSync(JSON.stringify({
-    updated: Date.now(),
-    market,
-    ...money,
-    limited: !quotes.ok, // only the basic list data (Yahoo's quote data was unavailable)
-    tech: { done: symbols.slice(0, techTotal).filter((sym) => techCache.has(sym)).length, total: techTotal },
-    insights: info,
-    rows,
-  }));
-  screenerCache.set(market, { t: Date.now(), body });
-  return body;
-}
 
 // ---------------------------------------------------------------------------
 // News and calendar (lib/news.mjs, lib/calendar.mjs, lib/markets.mjs): headlines from public RSS
@@ -298,6 +255,13 @@ const { streamer, handleStream } = createYahooStream({ onServerProxyChange, CORS
 
 
 
+const moduleRegistry = createModuleRegistry();
+const registerModule = (def) => moduleRegistry.registerModule(def);
+
+const getAllowedOrigins = () => parseOriginAllowlist(process.env.ALLOWED_ORIGINS);
+const getEmbedAllowedOrigins = () => parseOriginAllowlist(process.env.EMBED_ALLOWED_ORIGINS);
+const sendPrivateJson = (res, status, body) => sendJson(res, status, body, { origin: res._privateOrigin ?? null });
+
 import { createMoomooOAuthRoutes } from './services/moomoo-oauth-routes.mjs';
 const handleMoomooOAuth = createMoomooOAuthRoutes({
   moomooOAuth,
@@ -306,7 +270,7 @@ const handleMoomooOAuth = createMoomooOAuthRoutes({
   moomooChart,
   moomooOlder,
   handleMoomooStream,
-  sendJson,
+  sendJson: sendPrivateJson,
 });
 
 import { createSystemRoutes } from './services/system-routes.mjs';
@@ -314,6 +278,8 @@ const { handleHealth, handleTestConnection } = createSystemRoutes({
   VERSION,
   moomooOAuthStreamer,
   historyEnabled,
+  listModules: () => moduleRegistry.listModules(),
+  getEmbedAllowedOrigins,
   sendJson,
 });
 
@@ -395,7 +361,22 @@ async function handleApi(url, req, res) {
     if (await handleOptions(url, res)) return;
     if (await handleNewsCalendar(url, res)) return;
     if (await handleCryptocap(url, res)) return;
+    if (url.pathname.startsWith('/api/community/')) {
+      const rel = url.pathname.slice('/api/community/'.length);
+      if (!isCommunityPath(rel)) return sendJson(res, 404, { error: 'Not found' });
+      const { body } = await communityFile(rel);
+      res.writeHead(200, {
+        // Script code is served as plain text: the app runs it only in its sandboxed worker.
+        'Content-Type': rel.endsWith('.json') ? MIME['.json'] : 'text/plain; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+        ...CORS,
+      });
+      res.end(body);
+      return;
+    }
     if (await handleYahooTools(url, res)) return;
+    if (await moduleRegistry.dispatch(url, req, res)) return;
     return sendJson(res, 404, { error: 'Not found' });
   } catch (e) {
     logger.error({ component: 'wickline', message: 'request failed', path: url.pathname, error: e.message || String(e) });
@@ -473,10 +454,46 @@ async function handleRequest(req, res) {
 async function routeRequest(req, res) {
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
+
+  // Support both /api/* (unversioned) and /api/v1/* (versioned aliases).
+  if (url.pathname.startsWith('/api/')) {
+    const normalized = normalizeApiPath(url.pathname);
+    if (normalized.versioned) url.pathname = normalized.pathname;
+
+    const priv = isPrivateRoute(url.pathname, req.method || 'GET');
+    const allowedOrigin = priv ? resolvePrivateCorsOrigin(req, getAllowedOrigins()) : '*';
+    res._privateOrigin = priv ? allowedOrigin : null;
+
+    if (req.method === 'OPTIONS') {
+      const headers = {
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Max-Age': '600',
+      };
+      if (allowedOrigin) headers['Access-Control-Allow-Origin'] = allowedOrigin;
+      if (priv && allowedOrigin) headers.Vary = 'Origin';
+      res.writeHead(204, headers);
+      return res.end();
+    }
+
+    const tokenCheck = checkApiToken(req, process.env.TERMINAL_API_TOKEN);
+    if (!tokenCheck.ok) {
+      res.writeHead(401, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'WWW-Authenticate': 'Bearer realm="wickline"',
+      });
+      res.end(JSON.stringify({ error: tokenCheck.reason || 'Unauthorized' }));
+      return;
+    }
+  }
+
   const historyPost = req.method === 'POST' && url.pathname.startsWith('/api/history/');
+  const moomooLogoutPost = req.method === 'POST' && url.pathname === '/api/moomoo-oauth/logout';
   const aiPost = (req.method === 'POST' && url.pathname === '/api/ai/chat')
     || ((req.method === 'PUT' || req.method === 'DELETE') && url.pathname === '/api/ai/key');
-  if (req.method !== 'GET' && !historyPost && !aiPost) { res.writeHead(405); return res.end(); }
+  const isModuleRoute = url.pathname.startsWith('/api/modules/');
+  if (req.method !== 'GET' && !historyPost && !moomooLogoutPost && !aiPost && !isModuleRoute) { res.writeHead(405); return res.end(); }
   if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
 
   let rel;
@@ -490,6 +507,8 @@ async function routeRequest(req, res) {
  * Starts the server (also used by the desktop app). Resolves with the port it listens on.
  * dataDir: where downloaded history is kept (none: no downloaded history).
  */
+export { PAGE_CSP, chartBucketUtc, moduleRegistry, registerModule };
+
 export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   ensureCryptocap(dataDir);
   ensureHistory(dataDir);

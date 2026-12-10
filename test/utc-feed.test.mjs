@@ -6,11 +6,10 @@ import { test } from 'node:test';
 import { aggregateSessions, aggregateUtc, groupBars, sessionStart, tfById } from '../public/js/timeframes.js';
 import { offsetAt } from '../lib/tz.mjs';
 import { chartBucketUtc } from '../server.mjs';
+import { normalizeChart } from '../services/yahoo-chart.mjs';
 
-const serverSource = readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+const historySource = readFileSync(new URL('../services/history.mjs', import.meta.url), 'utf8');
 const feedSource = readFileSync(new URL('../public/js/datafeed.js', import.meta.url), 'utf8');
-const normalization = serverSource.slice(serverSource.indexOf('function normalizeChart('), serverSource.indexOf('async function yahooChart('));
-const normalizeChart = new Function('offsetAt', 'chartBucketUtc', 'DAY', 'sessionOpens', 'cleanSpikes', 'aggregateSessions', 'sessionStart', `${normalization}; return normalizeChart;`)(offsetAt, chartBucketUtc, 86400, () => ({ starts: [], open: 9.5 * 3600 }), x => x, aggregateSessions, sessionStart);
 const sec = text => Date.parse(text) / 1000;
 const quote = (time, extra = {}) => ({ time, open: 100, high: 102, low: 99, close: 101, volume: 10, ...extra });
 const withoutUtc = bars => bars.map(({ utcTime, ...bar }) => bar);
@@ -57,7 +56,7 @@ test('Yahoo normalization aggregation preserves UTC across winter/summer session
 });
 
 test('historical Yahoo old caches derive UTC from stored time, not current offset or stale field', async () => {
-  const fn = serverSource.slice(serverSource.indexOf('async function yahooOlder('), serverSource.indexOf('/** A crypto chart'));
+  const fn = historySource.slice(historySource.indexOf('async function yahooOlder('), historySource.indexOf('/** A crypto chart'));
   const stamps = [sec('2026-07-01T13:30:00Z'), sec('2026-11-02T14:30:00Z')];
   const rows = stamps.map(time => quote(time, { utcTime: 1 }));
   const history = { settings: {}, older: async () => ({ bars: rows, done: true }), window: async () => ({ bars: rows, more: false }) };
@@ -87,7 +86,7 @@ test('Yahoo live trades preserve provider UTC and leave exchange-axis time uncha
   let receive;
   const yahooLive = { subscribe: (ticker, callback) => { receive = callback; return () => {}; } };
   const src = feedSource.slice(feedSource.indexOf('class YahooFeed'), feedSource.indexOf('export function createFeed'));
-  const Yahoo = new Function('yahooLive', 'setTimeout', 'clearTimeout', 'REGULAR_SESSION', 'PRE_MARKET', 'AFTER_HOURS', `${src}; return YahooFeed;`)(yahooLive, () => 1, () => {}, 1, 2, 3);
+  const Yahoo = new Function('yahooLive', 'setTimeout', 'clearTimeout', 'REGULAR_SESSION', 'PRE_MARKET', 'AFTER_HOURS', '_isUsRthNow', `${src}; return YahooFeed;`)(yahooLive, () => 1, () => {}, 1, 2, 3, () => true);
   const feed = Object.create(Yahoo.prototype);
   Object.assign(feed, { ticker: 'TEST', tf: tfById('5m'), tzOffset: -18000, server: true, dayVolume: null });
   let tick;

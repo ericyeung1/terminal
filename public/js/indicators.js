@@ -239,6 +239,20 @@ export function stoch(src, high, low, len) {
   return src.map((v, i) => (hh[i] === ll[i] ? 50 : (100 * (v - ll[i])) / (hh[i] - ll[i])));
 }
 
+/** TradingView / ApexSwing Stoch RSI: RSI(rsiLen) -> stochLen min/max normalization -> K=SMA(kSmooth), D=SMA(dSmooth). */
+export function stochRsi(src, rsiLen = 14, stochLen = 14, kSmooth = 3, dSmooth = 3) {
+  const r = rsi(src, rsiLen);
+  const hh = highest(r, stochLen);
+  const ll = lowest(r, stochLen);
+  const raw = r.map((v, i) => {
+    if (i < stochLen - 1 || !isNum(v) || !isNum(r[i - stochLen + 1]) || !isNum(hh[i]) || !isNum(ll[i])) return NaN;
+    return hh[i] === ll[i] ? 50 : (100 * (v - ll[i])) / (hh[i] - ll[i]);
+  });
+  const k = sma(raw, kSmooth);
+  const d = sma(k, dSmooth);
+  return { k, d };
+}
+
 export function cci(src, len) {
   const ma = sma(src, len);
   return src.map((v, i) => {
@@ -1793,7 +1807,7 @@ export function heikinAshiAt(bars, ha, i) {
 /** The toolkit user scripts get as `ta` (bar-based helpers are bound to the chart's bars in the worker). */
 export const TA = {
   sma, ema, wma, rma, hma, dema, tema, alma, linreg, stdev, sum, cum, highest, lowest, change, mom, roc, shift,
-  rsi, macd, bb, stoch, cci, crossover, crossunder, cross, pivothigh, pivotlow, vwma,
+  rsi, macd, bb, stoch, stochRsi, cci, crossover, crossunder, cross, pivothigh, pivotlow, vwma,
   kama, zlema, t3, mcginley, vidya, trima, linregSlope, stderrBands, ppo, kst, stc, zscore, laguerreRsi,
   connorsRsi, streak, percentrank, rvi, er, vhf, pfe, ulcer,
   // these take the chart's bars as their first argument; the worker binds them

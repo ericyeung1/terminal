@@ -2,20 +2,22 @@
 import { MIME } from '../config/constants.mjs';
 import { statusFor, toErrorResponse } from './errors.mjs';
 
-export function sendJson(res, status, body) {
-  if (res.headersSent) return;
-  res.writeHead(status, {
+export function sendJson(res, status, body, { origin = '*' } = {}) {
+  if (res.headersSent) return true;
+  const headers = {
     'Content-Type': MIME['.json'],
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-  });
+  };
+  if (origin) headers['Access-Control-Allow-Origin'] = origin;
+  res.writeHead(status, headers);
   res.end(JSON.stringify(body ?? {}));
+  return true;
 }
 
 export function sendError(res, error) {
-  sendJson(res, statusFor(error), toErrorResponse(error));
+  return sendJson(res, statusFor(error), toErrorResponse(error));
 }
 
-export function sendPrivate(res, status, body) {
-  sendJson(res, status, body);
+export function sendPrivate(res, status, body, origin = null) {
+  return sendJson(res, status, body, { origin });
 }

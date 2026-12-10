@@ -2257,6 +2257,17 @@ embedBridge = installEmbedBridge({
     queueMicrotask(() => { fitHeader(); window.dispatchEvent(new Event('resize')); });
   },
   onMode: (m) => applyTheme(m),
+  onReplayTime: (time) => {
+    if (!activeView) return;
+    const res = activeView.setReplayTimestamp?.(time);
+    embedBridge.notifyReplayChanged(Boolean(res?.active), res?.time ?? null, activeView.state?.symbol || '');
+  },
+  onAddMarkers: (source, markers) => {
+    if (activeView) activeView.setExternalMarkers?.(source, markers);
+  },
+  onClearMarkers: (source) => {
+    if (activeView) activeView.clearExternalMarkers?.(source);
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -2270,6 +2281,9 @@ renderAlerts();
 applyLayout(ws.layout);
 if (EMBED_CFG.symbol && activeView) activeView.setSymbol(EMBED_CFG.symbol);
 if (EMBED_CFG.tf && tfIdOf(EMBED_CFG.tf) && activeView) activeView.setTimeframe(tfIdOf(EMBED_CFG.tf));
+if (EMBED_CFG.replayTime && activeView) {
+  setTimeout(() => activeView?.setReplayTimestamp?.(EMBED_CFG.replayTime), 800);
+}
 const applyDetectedMode = (mode) => {
   modeNow = mode;
   document.body.dataset.mode = mode;
@@ -2281,6 +2295,9 @@ const applyDetectedMode = (mode) => {
     fetch(apiUrl('api/health')).then((r) => r.json()).then((j) => {
       const tag = $('#version-tag');
       if (tag && j?.version) tag.textContent = `v${j.version}`;
+      if (Array.isArray(j?.embedAllowedOrigins) && j.embedAllowedOrigins.length) {
+        embedBridge?.setAllowedOrigins?.(j.embedAllowedOrigins);
+      }
     }).catch(() => {});
   }
 };

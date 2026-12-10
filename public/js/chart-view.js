@@ -31,6 +31,7 @@ import { calcPositionMetrics, formatQty, loadPositionDefaults, sanitizePositionS
 import { STROKE_STYLES, STROKE_TOOLS, STROKE_WIDTH, clampWidth, strokeOf } from './stroke.js';
 import { BandFill, Countdown, TradeLines } from './primitives.js';
 import { engine, scriptStore } from './scripts.js';
+import { strategyNeedsBenchmark, benchmarkSymbolFor } from './strategy-spec.js';
 import { canRunCommunity } from './community.js';
 import { LIMITS, coerceParam, coerceParams, safeColor } from './script-sanitize.js';
 import { esc, formatNumber, formatVolume, uid, withAlpha, fixed, decimalComma, store } from './util.js';
@@ -1419,7 +1420,16 @@ export class ChartView {
     entry.lastRun = performance.now();
     const times = this.bars.map((b) => b.time);
     const dataGen = this.dataGen;
-    engine().run(script.code, this.bars, entry.inst.params, { tfSec: this.tf.sec, symbol: this.state.symbol, tzOffset: this.meta.tzOffset, strategy: entry.inst.strategy }, entry.inst.scriptId)
+    const benchPromise = strategyNeedsBenchmark(script.code)
+      ? this.loadBenchmarkBars(benchmarkSymbolFor(this.state.symbol))
+      : Promise.resolve(null);
+    benchPromise.then((benchmark) => engine().run(
+      script.code,
+      this.bars,
+      entry.inst.params,
+      { tfSec: this.tf.sec, symbol: this.state.symbol, tzOffset: this.meta.tzOffset, strategy: entry.inst.strategy, benchmark },
+      entry.inst.scriptId,
+    ))
       .then((res) => {
         if (this.destroyed || this.live.get(entry.inst.id) !== entry) return;
         if (dataGen !== this.dataGen) { entry.again = true; return; } // computed on bars the chart no longer shows: run again
@@ -1625,18 +1635,42 @@ export class ChartView {
     return true;
   }
 
+  async loadBenchmarkBars(benchSymbol) {
+    if (!benchSymbol || !this.tf) return null;
+    if (benchSymbol.toUpperCase() === String(this.state.symbol || '').toUpperCase()) {
+      return this.bars.map((b) => ({ time: b.time, close: b.close }));
+    }
+    this._benchCache ||= new Map();
+    const key = `${benchSymbol}|${this.tf.id}`;
+    const hit = this._benchCache.get(key);
+    if (hit && Date.now() - hit.at < 120000) return hit.bars;
+    try {
+      const f = createFeed(benchSymbol, this.tf);
+      const init = await f.loadInitial();
+      f.close?.();
+      const bars = (init?.bars || []).map((b) => ({ time: b.time, close: b.close }));
+      this._benchCache.set(key, { at: Date.now(), bars });
+      return bars;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Backtests one of this chart's strategies over other bars (a date range): its code, inputs and
    * properties as on the chart, in a worker of its own (the chart's keeps running), without plots.
    * → the engine's result (its `strategy` is the report).
    */
-  backtestBars(id, bars, { timeoutMs, meta = {} } = {}) {
+  async backtestBars(id, bars, { timeoutMs, meta = {} } = {}) {
     const entry = this.live.get(id);
     const script = entry && scriptStore.get(entry.inst.scriptId);
     if (!script) return Promise.reject(new Error(t('chart.err.scriptDeleted')));
     if (script.community && !canRunCommunity()) return Promise.reject(new Error(t('chart.err.communityDesktopOnly')));
+    const benchmark = strategyNeedsBenchmark(script.code)
+      ? await this.loadBenchmarkBars(benchmarkSymbolFor(this.state.symbol))
+      : null;
     return engine().run(script.code, bars, entry.inst.params,
-      { tfSec: this.tf.sec, symbol: this.state.symbol, tzOffset: meta.tzOffset, strategy: entry.inst.strategy, noPlots: true },
+      { tfSec: this.tf.sec, symbol: this.state.symbol, tzOffset: meta.tzOffset, strategy: entry.inst.strategy, benchmark, noPlots: true },
       `range:${entry.inst.scriptId}`, { timeoutMs });
   }
 
@@ -3138,6 +3172,67 @@ export class ChartView {
     }
     markers.sort((a, b) => a.time - b.time);
     this.paperMarkers.setMarkers(markers);
+  }
+
+  /** External markers pushed by an embedding host (e.g. Smart Money fills/signals) via postMessage. */
+  setExternalMarkers(source, list) {
+    if (!this.externalMarkersBySource) this.externalMarkersBySource = new Map();
+    const key = String(source || 'embed');
+    this.externalMarkersBySource.set(key, Array.isArray(list) ? list : []);
+    this.applyExternalMarkers();
+  }
+
+  clearExternalMarkers(source = null) {
+    if (!this.externalMarkersBySource) return;
+    if (source) this.externalMarkersBySource.delete(String(source));
+    else this.externalMarkersBySource.clear();
+    this.applyExternalMarkers();
+  }
+
+  applyExternalMarkers() {
+    if (!this.main || !this.externalMarkersBySource) return;
+    const all = [];
+    for (const items of this.externalMarkersBySource.values()) {
+      for (const m of items) all.push(m);
+    }
+    if (!all.length && !this.externalMarkersApi) return;
+    if (!this.externalMarkersApi) this.externalMarkersApi = LWC.createSeriesMarkers(this.main, []);
+    const tz = this.meta?.tzOffset || 0;
+    const resolved = [];
+    for (const m of all) {
+      if (m.time == null) continue;
+      let time = m.time;
+      if (this.bars?.length) {
+        const idx = this.indexAtOrBefore(m.time + tz);
+        if (idx >= 0) time = this.bars[idx].time;
+      }
+      resolved.push({
+        time,
+        position: m.position || 'aboveBar',
+        shape: m.shape || 'circle',
+        color: m.color || '#2962ff',
+        ...(m.text ? { text: m.text } : {}),
+        ...(m.size != null ? { size: m.size } : {}),
+      });
+    }
+    resolved.sort((a, b) => a.time - b.time);
+    this.externalMarkersApi.setMarkers(resolved);
+  }
+
+  /** Jumps replay to a Unix timestamp (seconds), or exits replay when time is null. */
+  setReplayTimestamp(unixSec) {
+    if (unixSec == null) {
+      if (this.replay) this.stopReplay?.();
+      return { active: false, time: null };
+    }
+    if (!this.bars?.length) return { active: false, time: null };
+    const tz = this.meta?.tzOffset || 0;
+    const idx = this.indexAtOrBefore(unixSec + tz);
+    if (idx >= 0 && typeof this.startReplay === 'function') {
+      this.startReplay(idx);
+      return { active: true, time: unixSec };
+    }
+    return { active: false, time: null };
   }
 
   /** Buy / sell buttons on the chart (shown while trading or replaying). */

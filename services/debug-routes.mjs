@@ -16,7 +16,7 @@ export function createDebugRoutes({ logger, sendJson }) {
 
   return function handleDebug(url, res) {
     if (url.pathname !== '/api/debug/routes') return false;
-    return sendJson(res, 200, {
+    sendJson(res, 200, {
       startedAt,
       services,
       routes: [
@@ -41,5 +41,6 @@ export function createDebugRoutes({ logger, sendJson }) {
         '/api/moomoo/oauth/callback',
       ],
     });
+    return true;
   };
 }

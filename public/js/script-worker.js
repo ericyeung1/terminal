@@ -115,7 +115,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
   Object.freeze(ta);
 
   // --- strategy (backtesting) ------------------------------------------------
-  const strat = { declared: false, props: {}, entries: [], closes: [], exits: [], onBar: null };
+  const strat = { declared: false, props: {}, entries: [], closes: [], exits: [], onBar: null, validation: null, apexMeta: null };
   const toWhen = (when, what) => {
     if (when === undefined || when === true) return true;
     if (when === false || when == null) return false;
@@ -140,8 +140,30 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     else if (size?.cash != null) { sizeType = 'cash'; sizeValue = size.cash; }
     else if (size?.qty != null) { sizeType = 'fixed'; sizeValue = size.qty; }
     strat.props = {
-      initialCapital: opts.capital, sizeType, sizeValue, commission: opts.commission, slippage: opts.slippage,
+      initialCapital: opts.capital ?? opts.initialCapital, sizeType, sizeValue, commission: opts.commission, slippage: opts.slippage,
       pyramiding: opts.pyramiding, fillOn: opts.fillOn === 'close' ? 'close' : opts.fillOn === 'open' ? 'open' : undefined,
+      intrabarOrder: opts.intrabarOrder,
+      commissionBps: opts.commissionBps,
+      commissionPerShare: opts.commissionPerShare,
+      slippageBps: opts.slippageBps,
+      borrowFeeAnnualPct: opts.borrowFeeAnnualPct,
+      positionSizing: opts.positionSizing,
+      riskPerTrade: opts.riskPerTrade,
+      atrStopMult: opts.atrStopMult,
+      maxPositionPctEquity: opts.maxPositionPctEquity,
+      maxOpenPositions: opts.maxOpenPositions,
+      dailyLossLimitPct: opts.dailyLossLimitPct,
+      scaleOutPct: opts.scaleOutPct,
+      scaleOutAtR: opts.scaleOutAtR,
+      scaleOutAfterDays: opts.scaleOutAfterDays,
+      moveStopToBreakevenAtR: opts.moveStopToBreakevenAtR,
+      timeStopDays: opts.timeStopDays,
+      requireMinProfitPct: opts.requireMinProfitPct,
+      assetClass: opts.assetClass,
+      symbol: opts.symbol,
+      dataStartTs: opts.dataStartTs,
+      dataEndTs: opts.dataEndTs,
+      atrSeries: opts.atrSeries,
     };
   };
   strategy.entry = (id, direction, when = true, opts = {}) => {
@@ -150,9 +172,13 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     if (!dir) throw new Error(`strategy.entry(): direction must be 'long' or 'short', got ${JSON.stringify(direction)}`);
     strat.entries.push({ id: String(id), dir, when: toWhen(when, 'strategy.entry()'), qty: opts.qty, comment: opts.comment });
   };
-  strategy.close = (id = null, when = true) => {
+  strategy.close = (id = null, when = true, opts = {}) => {
     needStrategy('close');
-    strat.closes.push({ id: id == null ? null : String(id), when: toWhen(when, 'strategy.close()') });
+    strat.closes.push({
+      id: id == null ? null : String(id),
+      when: toWhen(when, 'strategy.close()'),
+      requireMinProfitPct: opts?.requireMinProfitPct ?? null,
+    });
   };
   strategy.closeAll = (when = true) => strategy.close(null, when);
   strategy.exit = (opts = {}) => {
@@ -275,13 +301,54 @@ function run({ code, data, inputs = {}, ctx = {} }) {
   };
 
   const format = detectScriptFormat(code);
+  const finalizeStrategy = () => {
+    if (!strat.declared) return;
+    const mergedProps = {
+      symbol: ctx.symbol || '',
+      ...strat.props,
+      ...(ctx.strategy || {}),
+    };
+    const tfSec = ctx.tfSec || 86400;
+    const report = runBacktest(bars, strat, mergedProps, strat.onBar, tfSec);
+    if (strat.validation) {
+      report.validation = strat.validation(mergedProps, tfSec);
+    }
+    if (strat.apexMeta) {
+      report.apexMeta = strat.apexMeta;
+    }
+    // Strip non-serializable / large scratch arrays from props sent back to UI
+    if (report.props && 'atrSeries' in report.props) {
+      report.props = { ...report.props, atrSeries: null };
+    }
+    out.strategy = report;
+  };
+
   if (format === 'yaml' || format === 'json') {
     try {
-      runDeclarativeSpec(code, api);
-      if (strat.declared) {
-        const report = runBacktest(bars, strat, { ...strat.props, ...(ctx.strategy || {}) }, strat.onBar, ctx.tfSec || 86400);
-        out.strategy = report;
-      }
+      const unpackBench = (b) => {
+        if (Array.isArray(b)) return b;
+        if (b && b.time && b.close && b.time.length) {
+          const m = b.time.length;
+          return Array.from({ length: m }, (_, i) => ({
+            time: b.time[i],
+            open: b.open ? b.open[i] : b.close[i],
+            high: b.high ? b.high[i] : b.close[i],
+            low: b.low ? b.low[i] : b.close[i],
+            close: b.close[i],
+            volume: b.volume ? b.volume[i] : 0,
+          }));
+        }
+        return null;
+      };
+      const specApi = {
+        ...api,
+        _bars: bars,
+        _benchmarkBars: unpackBench(ctx.benchmark),
+        _setValidation: (fn) => { strat.validation = fn; },
+        _setApexMeta: (m) => { strat.apexMeta = m; },
+      };
+      runDeclarativeSpec(code, specApi);
+      finalizeStrategy();
     } catch (e) {
       const line = Number.isInteger(e?.line) && e.line > 0 ? e.line : null;
       return { ok: false, error: `${e?.name === 'SpecError' ? '' : `${e?.name || 'Error'}: `}${e?.message || e}`, line, logs };
@@ -296,10 +363,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     }
     try {
       fn(...Object.values(api), ...BLOCKED.map(() => undefined));
-      if (strat.declared) {
-        const report = runBacktest(bars, strat, { ...strat.props, ...(ctx.strategy || {}) }, strat.onBar, ctx.tfSec || 86400);
-        out.strategy = report;
-      }
+      finalizeStrategy();
     } catch (e) {
       return { ok: false, error: `${e.name || 'Error'}: ${e.message}`, line: errorLine(e, names), logs };
     }

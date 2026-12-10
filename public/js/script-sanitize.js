@@ -180,7 +180,7 @@ const STATS = ['netProfit', 'netProfitPct', 'grossProfit', 'grossLoss', 'profitF
   'winRate', 'avgTrade', 'avgTradePct', 'avgWin', 'avgLoss', 'ratioWinLoss', 'largestWin', 'largestLoss', 'avgBars',
   'maxConsecWins', 'maxConsecLosses', 'commission'];
 const SUMMARY = [...STATS, 'maxDrawdown', 'maxDrawdownPct', 'openPnl', 'finalEquity', 'buyHoldPct', 'sharpe', 'sortino',
-  'exposurePct', 'commissionPaid', 'bars'];
+  'exposurePct', 'commissionPaid', 'borrowFeesPaid', 'annualizationDays', 'barsPerYear', 'bars'];
 
 function flat(v, spec) {
   const x = v && typeof v === 'object' ? v : {};
@@ -217,8 +217,85 @@ export function sanitizeReport(r, bars, budget = new Budget(MAX_RESULT_VALUES)) 
     + openTrades.length * (OPEN_TRADE.text.length + OPEN_TRADE.num.length + 1)
     + markers.length * (REPORT_MARKER.text.length + REPORT_MARKER.num.length + 1));
 
+  const sanitizeValMetrics = (m) => {
+    const x = m && typeof m === 'object' ? m : {};
+    return {
+      netProfit: numOr(x.netProfit, 0),
+      netProfitPct: numOr(x.netProfitPct, 0),
+      trades: Math.max(0, Math.floor(numOr(x.trades, 0))),
+      winRate: numOrNull(x.winRate),
+      profitFactor: numOrNull(x.profitFactor),
+      maxDrawdownPct: numOr(x.maxDrawdownPct, 0),
+      sharpe: numOrNull(x.sharpe),
+      sortino: numOrNull(x.sortino),
+    };
+  };
+
+  let validation = null;
+  if (r.validation && typeof r.validation === 'object') {
+    const v = r.validation;
+    const holdout = v.holdout && typeof v.holdout === 'object' ? {
+      lastPct: numOr(v.holdout.lastPct, 0),
+      inSampleBars: Math.max(0, Math.floor(numOr(v.holdout.inSampleBars, 0))),
+      holdoutBars: Math.max(0, Math.floor(numOr(v.holdout.holdoutBars, 0))),
+      splitIndex: Math.max(0, Math.floor(numOr(v.holdout.splitIndex, 0))),
+      splitTime: numOrNull(v.holdout.splitTime),
+      inSample: sanitizeValMetrics(v.holdout.inSample),
+      holdout: sanitizeValMetrics(v.holdout.holdout),
+    } : null;
+    const wfWin = (x) => (typeof x === 'string' ? str(x, 20) : Math.max(0, Math.floor(numOr(x, 0))));
+    const wf = v.walkForward && typeof v.walkForward === 'object' ? {
+      mode: oneOf(v.walkForward.mode, ['rolling', 'anchored'], 'rolling'),
+      trainWindow: wfWin(v.walkForward.trainWindow),
+      testWindow: wfWin(v.walkForward.testWindow),
+      step: wfWin(v.walkForward.step),
+      purgeBars: Math.max(0, Math.floor(numOr(v.walkForward.purgeBars, 0))),
+      embargoBars: Math.max(0, Math.floor(numOr(v.walkForward.embargoBars, 0))),
+      foldCount: Math.max(0, Math.floor(numOr(v.walkForward.foldCount, 0))),
+      folds: list(v.walkForward.folds, 200).map((f) => ({
+        fold: Math.max(1, Math.floor(numOr(f?.fold, 1))),
+        trainStart: Math.max(0, Math.floor(numOr(f?.trainStart, 0))),
+        trainEnd: Math.max(0, Math.floor(numOr(f?.trainEnd, 0))),
+        testStart: Math.max(0, Math.floor(numOr(f?.testStart, 0))),
+        testEnd: Math.max(0, Math.floor(numOr(f?.testEnd, 0))),
+        trainStartTime: numOrNull(f?.trainStartTime),
+        testStartTime: numOrNull(f?.testStartTime),
+        testEndTime: numOrNull(f?.testEndTime),
+        train: sanitizeValMetrics(f?.train),
+        test: sanitizeValMetrics(f?.test),
+      })),
+      aggregate: v.walkForward.aggregate && typeof v.walkForward.aggregate === 'object' ? {
+        oosTrades: Math.max(0, Math.floor(numOr(v.walkForward.aggregate.oosTrades, 0))),
+        avgOosReturnPct: numOrNull(v.walkForward.aggregate.avgOosReturnPct),
+        avgOosSharpe: numOrNull(v.walkForward.aggregate.avgOosSharpe),
+        positiveFoldPct: numOrNull(v.walkForward.aggregate.positiveFoldPct),
+        worstFoldReturnPct: numOrNull(v.walkForward.aggregate.worstFoldReturnPct),
+      } : null,
+    } : null;
+    if (holdout || wf) validation = { holdout, walkForward: wf };
+  }
+
+  let apexMeta = null;
+  if (r.apexMeta && typeof r.apexMeta === 'object') {
+    const am = r.apexMeta;
+    apexMeta = {
+      strategyId: str(am.strategyId, 60),
+      thesis: str(am.thesis, 300),
+      direction: oneOf(am.direction, ['long', 'short', 'both'], 'long'),
+      universe: list(am.universe, 100).map((u) => str(u, 32)).filter(Boolean),
+      timeframe: str(am.timeframe, 16),
+      dataStart: str(am.dataStart, 16),
+      dataEnd: str(am.dataEnd, 16),
+      positionSizing: str(am.positionSizing, 40),
+      intrabarOrder: oneOf(am.intrabarOrder, ['stop_first', 'target_first'], 'stop_first'),
+      maxOpenPositions: Math.max(1, Math.floor(numOr(am.maxOpenPositions, 1))),
+      needsBenchmark: !!am.needsBenchmark,
+      hasBenchmark: !!am.hasBenchmark,
+    };
+  }
+
   const summary = r.summary && typeof r.summary === 'object' ? r.summary : {};
-  return {
+  const out = {
     props: {
       initialCapital: numOr(P.initialCapital, 10000),
       sizeType: oneOf(P.sizeType, ['percent', 'cash', 'fixed'], 'percent'),
@@ -227,6 +304,23 @@ export function sanitizeReport(r, bars, budget = new Budget(MAX_RESULT_VALUES)) 
       slippage: numOr(P.slippage, 0),
       pyramiding: Math.max(1, Math.floor(numOr(P.pyramiding, 1))),
       fillOn: oneOf(P.fillOn, ['open', 'close'], 'open'),
+      intrabarOrder: oneOf(P.intrabarOrder, ['stop_first', 'target_first'], 'stop_first'),
+      commissionBps: numOr(P.commissionBps, 0),
+      commissionPerShare: numOr(P.commissionPerShare, 0),
+      slippageBps: numOr(P.slippageBps, 0),
+      borrowFeeAnnualPct: numOr(P.borrowFeeAnnualPct, 0),
+      positionSizing: P.positionSizing ? str(P.positionSizing, 40) : null,
+      riskPerTrade: optNum(P.riskPerTrade) ?? null,
+      maxPositionPctEquity: optNum(P.maxPositionPctEquity) ?? null,
+      maxOpenPositions: optNum(P.maxOpenPositions) ?? null,
+      dailyLossLimitPct: optNum(P.dailyLossLimitPct) ?? null,
+      scaleOutPct: numOr(P.scaleOutPct, 0),
+      scaleOutAtR: numOr(P.scaleOutAtR, 0),
+      scaleOutAfterDays: numOr(P.scaleOutAfterDays, 0),
+      moveStopToBreakevenAtR: numOr(P.moveStopToBreakevenAtR, 0),
+      timeStopDays: numOr(P.timeStopDays, 0),
+      requireMinProfitPct: optNum(P.requireMinProfitPct) ?? null,
+      assetClass: oneOf(P.assetClass, ['auto', 'equity', 'crypto'], 'auto'),
     },
     trades: trades.map((t) => flat(t, TRADE)),
     openTrades: openTrades.map((t) => flat(t, OPEN_TRADE)),
@@ -237,6 +331,9 @@ export function sanitizeReport(r, bars, budget = new Budget(MAX_RESULT_VALUES)) 
     buyHold: perBar(r.buyHold, n, 'the buy & hold curve'),
     summary: { ...stats(summary, SUMMARY), long: stats(summary.long, STATS), short: stats(summary.short, STATS) },
   };
+  if (validation) out.validation = validation;
+  if (apexMeta) out.apexMeta = apexMeta;
+  return out;
 }
 
 // --- indicator settings ----------------------------------------------------------------

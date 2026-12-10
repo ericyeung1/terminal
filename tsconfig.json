@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023", "DOM"],
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "types": ["node"]
+  },
+  "include": [
+    "types/**/*.ts",
+    "http/**/*.ts",
+    "lib/**/*.ts",
+    "test/**/*.ts",
+    "public/js/embed-bridge.js",
+    "public/js/timeframes.js"
+  ],
+  "exclude": [
+    "node_modules",
+    "_archive",
+    "backups",
+    "dist",
+    "public/vendor"
+  ]
+}

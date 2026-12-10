@@ -54,8 +54,8 @@ export class YahooDirectStream {
     this.handleOnline = () => {
       if (this.symbols.size && (!this.ws || this.ws.readyState !== 1)) this.connect();
     };
-    document.addEventListener('visibilitychange', this.handleVisibility);
-    window.addEventListener('online', this.handleOnline);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.handleVisibility);
+    if (typeof window !== 'undefined') window.addEventListener('online', this.handleOnline);
   }
 
   setSymbols(list) {

@@ -55,15 +55,16 @@ const method = (file, name, end, env) => {
 const scriptStore = { get: () => ({ code: 'plot(time_utc)', name: 'UTC' }) };
 let call;
 const engine = () => ({ run: (...args) => { call = args; return Promise.resolve({ plots: [], markers: [], inputs: [], logs: [], meta: {}, ms: 0 }); } });
-const env = { engine, scriptStore, canRunCommunity: () => true, t: k => k, SCRIPT_MIN_MS: 0 };
+const env = { engine, scriptStore, canRunCommunity: () => true, t: k => k, SCRIPT_MIN_MS: 0, strategyNeedsBenchmark: () => false };
 const bars = [{ time: 28800, open: 1, high: 1, low: 1, close: 1, volume: 1 }];
 const entry = { inst: { id: 'i', scriptId: 's', params: {} } };
 const view = { bars, meta: { tzOffset: 28800 }, state: { symbol: 'BTC' }, tf: { sec: 60 }, live: new Map([['i', entry]]), applyScriptResult() {} };
+const runScriptFn = method('public/js/chart-view.js', 'runScript', '\n  applyScriptResult(', env);
+runScriptFn.call(view, entry, true);
+await Promise.resolve(); await Promise.resolve();
 check('ordinary chart run forwards its bars and metadata', () => {
-  method('public/js/chart-view.js', 'runScript', '\n  applyScriptResult(', env).call(view, entry, true);
   assert.equal(call[1], bars); assert.equal(call[3].tzOffset, 28800);
 });
-await Promise.resolve(); await Promise.resolve();
 check('external range bars use their metadata, never the current chart offset', () => {
   const backtest = method('public/js/chart-view.js', 'backtestBars', '\n  // --- rebuild', env);
   backtest.call(view, 'i', bars, { meta: { tzOffset: -14400 } });
