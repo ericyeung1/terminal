@@ -629,8 +629,9 @@ export class MultiReplayController {
       list.push(v);
     }
 
-    // Match the driving pane's extended-hours mode if a Yahoo intraday driver is open, else global setting.
-    const driverView = views.find((v) => v.tf.sec === minTf.sec && parseSymbol(v.state.symbol).source === 'YAHOO');
+    // Match the driving pane's extended-hours mode if a stock intraday driver is open, else global setting.
+    const isStockSrc = (s) => { const src = parseSymbol(s).source; return src === 'YAHOO' || src === 'MOOMOO'; };
+    const driverView = views.find((v) => v.tf.sec === minTf.sec && isStockSrc(v.state.symbol));
     const driverExt = !minTf.daily && (driverView?.feed?.ext != null ? !!driverView.feed.ext : !!extendedHours.on);
     const d1 = tfById('1D');
 
@@ -638,8 +639,8 @@ export class MultiReplayController {
       if (v.tf.sec <= minTf.sec) continue;
       const sym = v.state.symbol;
       const openList = openPanesBySymbol.get(sym) || [];
-      const isYahoo = parseSymbol(sym).source === 'YAHOO';
-      const wantExt = isYahoo && driverExt;
+      const isStock = isStockSrc(sym);
+      const wantExt = isStock && driverExt;
 
       const hasMatchingOpen = openList.some((o) => o.tf.id === minTf.id);
       if (!hasMatchingOpen) {

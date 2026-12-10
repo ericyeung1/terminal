@@ -19,14 +19,29 @@ const CACHE_HEADERS = {
 };
 
 export function createLogoRoutes({ sendJson, cacheDir = process.env.LOGO_CACHE_DIR || '/data/logos', fetchImpl = fetch } = {}) {
+  const memCache = new Map();
+  const MAX_MEM_LOGOS = 400;
   const misses = new Map();
   const inflight = new Map();
   let dirReady = null;
 
+  const remember = (sym, buf) => {
+    if (memCache.size >= MAX_MEM_LOGOS) {
+      const oldest = memCache.keys().next().value;
+      if (oldest) memCache.delete(oldest);
+    }
+    memCache.set(sym, buf);
+  };
+
   const ensureDir = () => (dirReady ||= mkdir(cacheDir, { recursive: true }).catch(() => false));
 
   async function readCached(sym) {
-    try { return await readFile(path.join(cacheDir, `${sym}.png`)); } catch { return null; }
+    if (memCache.has(sym)) return memCache.get(sym);
+    try {
+      const buf = await readFile(path.join(cacheDir, `${sym}.png`));
+      remember(sym, buf);
+      return buf;
+    } catch { return null; }
   }
 
   async function download(sym) {
@@ -51,6 +66,7 @@ export function createLogoRoutes({ sendJson, cacheDir = process.env.LOGO_CACHE_D
       try {
         const buf = await download(sym);
         if (!buf) throw new Error('no logo');
+        remember(sym, buf);
         if (await ensureDir()) await writeFile(path.join(cacheDir, `${sym}.png`), buf).catch(() => {});
         return buf;
       } catch {

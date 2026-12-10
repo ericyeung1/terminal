@@ -18,25 +18,24 @@
     min-height: 0;
   }
 
-  /* Watchlist: more symbols per screen. Two lines per row (ticker + name, price + Ext)
-     fit in 40px; the Ext sub-line under price and change stays visible. */
-  body #wl-rows .wl-row {
+  /* Watchlist: compact table rows only when not in TradingView card mode */
+  body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row {
     height: 40px !important;
   }
-  body #wl-rows .wl-hdr {
+  body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-hdr {
     height: 28px !important;
   }
-  body #wl-rows .wl-row .wl-sym b {
+  body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row .wl-sym b {
     font-size: 12.5px;
   }
-  body #wl-rows .wl-row .wl-sym small {
+  body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row .wl-sym small {
     font-size: 9.5px;
   }
-  body #wl-rows .wl-row .wl-sub-ext {
+  body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row .wl-sub-ext {
     font-size: 9.5px;
     margin-top: 0;
   }
-  body #wl-rows .wl-sec {
+  body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-sec {
     min-height: 28px;
   }
 }

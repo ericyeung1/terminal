@@ -39,8 +39,15 @@ export function countriesSummary(list) {
 export function newsSymbol(full) {
   if (!full) return '';
   const [src, raw = ''] = full.includes(':') ? full.split(':') : ['YAHOO', full];
-  if (src === 'YAHOO') return raw.toUpperCase();
-  if (src === 'CRYPTOCAP') return ''; // the whole crypto market (TOTAL, BTC.D…): no single coin's news
+  const srcUp = src.toUpperCase();
+  if (srcUp === 'YAHOO') return raw.toUpperCase();
+  if (srcUp === 'MOOMOO') {
+    const up = raw.trim().toUpperCase();
+    if (up.startsWith('US.')) return up.slice(3);
+    if (up.startsWith('HK.')) return `${up.slice(3).replace(/^0(?=\d{4})/, '')}.HK`;
+    return up.replace(/^[A-Z]{2}\./, '');
+  }
+  if (srcUp === 'CRYPTOCAP') return ''; // the whole crypto market (TOTAL, BTC.D…): no single coin's news
   return raw.toUpperCase().replace(/[-/]?(USDT|USDC|BUSD|FDUSD|USD|EUR|BTC)$/, '') || raw.toUpperCase();
 }
 

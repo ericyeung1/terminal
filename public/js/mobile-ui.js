@@ -250,6 +250,7 @@
     top.setAttribute('aria-label', 'Active symbol quote');
     top.innerHTML =
       '<div class="mob-top-left">' +
+        '<button type="button" class="mob-drawer-btn" id="mob-drawer-btn" aria-label="Open navigation menu"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>' +
         '<b id="mob-top-sym">Symbol</b>' +
         '<span class="mob-top-tf" id="mob-top-tf">1H</span>' +
       '</div>' +
@@ -258,6 +259,8 @@
         '<span class="mob-q-chg" id="mob-q-chg"></span>' +
       '</div>';
     document.body.appendChild(top);
+    var mobDrawerBtn = $('#mob-drawer-btn', top);
+    if (mobDrawerBtn) mobDrawerBtn.onclick = function () { if (window.__wicklineToggleDrawer) window.__wicklineToggleDrawer(true); };
 
     /* One-handed Bottom Chart Dock: all chart controls directly above the bottom nav */
     var dock = document.createElement('div');
@@ -500,14 +503,15 @@
       }
       var pEl = $('#mob-q-price'), cEl = $('#mob-q-chg');
       if (!pEl || !cEl) return;
-      var activeRow = document.querySelector('#wl-rows .wl-row.on');
+      var activeRow = document.querySelector('#wl-rows .wl-row.active, #wl-rows .wl-row.on');
       var priceTxt = '', chgTxt = '', dir = '';
       if (activeRow) {
-        var pe = activeRow.querySelector('.wl-price');
-        var ce = activeRow.querySelector('.wl-chg');
-        priceTxt = pe ? (pe.childNodes[0]?.textContent || pe.textContent || '').trim() : '';
-        chgTxt = ce ? (ce.childNodes[0]?.textContent || ce.textContent || '').trim() : '';
-        if (ce) dir = ce.classList.contains('up') ? 'up' : ce.classList.contains('down') ? 'down' : '';
+        var pe = activeRow.querySelector('.wl-price .wl-val') || activeRow.querySelector('.wl-price');
+        var ceWrap = activeRow.querySelector('.wl-chg');
+        var ce = activeRow.querySelector('.wl-chg .wl-val') || ceWrap;
+        priceTxt = pe ? (pe.textContent || '').trim() : '';
+        chgTxt = ce ? (ce.textContent || '').trim() : '';
+        if (ceWrap) dir = ceWrap.classList.contains('up') ? 'up' : ceWrap.classList.contains('down') ? 'down' : '';
       }
       if (!priceTxt || priceTxt === '—') {
         var m2 = (document.title || '').match(/\s([\d,]+(?:\.\d+)?)\s([▲▼])([\d.]+%)/);

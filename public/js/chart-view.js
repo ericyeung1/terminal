@@ -15,6 +15,9 @@ function _emitReplayClock(replay) {
 import * as LWC from '../vendor/lightweight-charts.mjs';
 window.__LWC = LWC;
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName, extendedHours } from './datafeed.js';
+import { apiUrl } from './env.js';
+import { computeSessionRuns, sessionBandColors, currentUsMarketSession, sessionBadgeMeta, isUsSessionSymbol } from './market-sessions.js';
+import { logoSymbolFor, fallbackBadgeFor, fallbackNameFor } from './watchlist-icons.js';
 import { tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
 import { DrawingLayer, DRAW_COLORS, SYMBOL_SIZE, TOOLS, isSymbol } from './drawings.js';
@@ -343,6 +346,7 @@ class SessionShading {
   constructor(view) {
     this.view = view;
     this.chart = null;
+    this._requestUpdate = null;
     this._paneView = {
       zOrder: () => 'bottom',
       renderer: () => ({
@@ -350,56 +354,133 @@ class SessionShading {
       }),
     };
   }
-  attached({ chart }) { this.chart = chart; }
-  detached() { this.chart = null; }
+  attached({ chart, requestUpdate }) {
+    this.chart = chart;
+    this._requestUpdate = requestUpdate || null;
+  }
+  detached() {
+    this.chart = null;
+    this._requestUpdate = null;
+  }
+  updateAllViews() {
+    this._requestUpdate?.();
+  }
   paneViews() { return [this._paneView]; }
   draw(target) {
     const v = this.view;
-    if (!this.chart || !v || v.isCrypto || v.tf?.daily || !extendedHours.on || !v.bars?.length) return;
+    if (!this.chart || !v || v.tf?.daily || !extendedHours.on || !v.bars?.length || !isUsSessionSymbol(v.state.symbol)) return;
     const ts = this.chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range) return;
     const bars = v.bars;
-    const i0 = Math.max(0, Math.floor(range.from) - 1);
-    const i1 = Math.min(bars.length - 1, Math.ceil(range.to) + 1);
+    const i0 = Math.max(0, Math.floor(range.from) - 2);
+    const i1 = Math.min(bars.length - 1, Math.ceil(range.to) + 2);
     if (i1 < i0) return;
 
-    const COLORS = {
-      pre: 'rgba(255, 152, 0, 0.04)',
-      post: 'rgba(41, 98, 255, 0.05)',
-      overnight: 'rgba(156, 39, 176, 0.05)',
-    };
-    const sessOf = (t) => {
-      const mins = Math.floor((((t % 86400) + 86400) % 86400) / 60);
-      if (mins >= 570 && mins < 960) return null;
-      if (mins >= 240 && mins < 570) return 'pre';
-      if (mins >= 960 && mins < 1200) return 'post';
-      return 'overnight';
-    };
+    const palette = sessionBandColors(currentTheme === 'light' ? 'light' : 'dark');
+    const { runs, dividers, overnightGaps } = computeSessionRuns(bars, i0, i1, v.meta?.tzOffset || 0);
+    const liveSess = currentUsMarketSession();
+    const showTrailingOvernight = !v.replay && i1 === bars.length - 1 && liveSess === 'overnight';
+    if (!runs.length && !dividers.length && !overnightGaps.length && !showTrailingOvernight) return;
 
     const barSpacing = ts.options().barSpacing || 8;
     const half = barSpacing / 2;
+    const gapSet = new Set(overnightGaps);
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const h = mediaSize.height;
-      let runSess = null, runStart = -1;
-      const flush = (endIdx) => {
-        if (!runSess) return;
-        const x1 = ts.logicalToCoordinate(runStart);
-        const x2 = ts.logicalToCoordinate(endIdx);
-        if (x1 == null || x2 == null) return;
-        ctx.fillStyle = COLORS[runSess];
-        ctx.fillRect(x1 - half, 0, (x2 - x1) + barSpacing, h);
-      };
-      for (let i = i0; i <= i1; i++) {
-        const s = sessOf(bars[i].time);
-        if (s !== runSess) {
-          flush(i - 1);
-          runSess = s;
-          runStart = i;
+      const w = mediaSize.width;
+      for (const run of runs) {
+        const x1 = ts.logicalToCoordinate(run.startIdx);
+        const x2 = ts.logicalToCoordinate(run.endIdx);
+        if (x1 == null || x2 == null) continue;
+        const left = Math.max(0, x1 - half);
+        const right = Math.min(w, x2 + half);
+        if (right <= left) continue;
+        ctx.fillStyle = palette[run.session];
+        ctx.fillRect(left, 0, right - left, h);
+      }
+
+      // When a feed has no 20:00-04:00 ET candles yet (e.g. Yahoo before Moomoo connects),
+      // render the Overnight violet zone at each Post -> Pre transition so the full 4-session
+      // TradingView layout is visible and ready for 24h Moomoo candles.
+      if (overnightGaps.length) {
+        const seamW = Math.max(10, Math.min(26, barSpacing * 1.8));
+        const seamHalf = seamW / 2;
+        ctx.save();
+        for (const idx of overnightGaps) {
+          const x = ts.logicalToCoordinate(idx);
+          if (x == null) continue;
+          const cx = x - half;
+          const left = Math.max(0, cx - seamHalf);
+          const right = Math.min(w, cx + seamHalf);
+          if (right <= left) continue;
+          ctx.fillStyle = palette.overnight;
+          ctx.fillRect(left, 0, right - left, h);
+          ctx.strokeStyle = palette.overnightBorder;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          const lpx = Math.round(left) + 0.5;
+          const rpx = Math.round(right) + 0.5;
+          if (lpx >= 0 && lpx <= w) {
+            ctx.beginPath();
+            ctx.moveTo(lpx, 0);
+            ctx.lineTo(lpx, h);
+            ctx.stroke();
+          }
+          if (rpx >= 0 && rpx <= w) {
+            ctx.beginPath();
+            ctx.moveTo(rpx, 0);
+            ctx.lineTo(rpx, h);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Live Overnight session layout past the latest candle when currently in 20:00-04:00 ET
+      if (showTrailingOvernight) {
+        const xLast = ts.logicalToCoordinate(bars.length - 1);
+        if (xLast != null) {
+          const left = Math.max(0, xLast + half);
+          const right = Math.min(w, left + Math.max(44, barSpacing * 6));
+          if (right > left) {
+            ctx.save();
+            ctx.fillStyle = palette.overnight;
+            ctx.fillRect(left, 0, right - left, h);
+            ctx.strokeStyle = palette.overnightBorder;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]);
+            const lpx = Math.round(left) + 0.5;
+            if (lpx >= 0 && lpx <= w) {
+              ctx.beginPath();
+              ctx.moveTo(lpx, 0);
+              ctx.lineTo(lpx, h);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
         }
       }
-      flush(i1);
+
+      if (dividers.length) {
+        ctx.save();
+        ctx.strokeStyle = palette.divider;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        for (const idx of dividers) {
+          if (gapSet.has(idx)) continue;
+          const x = ts.logicalToCoordinate(idx);
+          if (x == null) continue;
+          const px = Math.round(x - half) + 0.5;
+          if (px < 0 || px > w) continue;
+          ctx.beginPath();
+          ctx.moveTo(px, 0);
+          ctx.lineTo(px, h);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     });
   }
 }
@@ -420,7 +501,7 @@ export class ChartView {
     this.el.innerHTML = `
       <div class="chart-host"></div>
       <div class="legend">
-        <div class="lg-title"><span class="lg-name"></span><span class="lg-meta"></span>
+        <div class="lg-title"><span class="lg-logo" aria-hidden="true"></span><span class="lg-name"></span><button type="button" class="lg-sess" hidden></button><span class="lg-meta"></span>
           <button class="lg-all" data-act="all-eye" hidden></button>
           <div class="qt" hidden>
             <button class="qt-sell" data-qt="sell" title="${t('chart.qtSellTitle')}"><small>${t('common.sell')}</small><b class="qt-px">—</b></button>
@@ -855,6 +936,7 @@ export class ChartView {
     });
 
     this.q('.ext-toggle')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleExtendedHours(); });
+    this.q('.lg-sess')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleExtendedHours(); });
     this.q('.goto-btn')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleGoToDate(); });
     const gotoPop = this.q('.goto-pop');
     const gotoInput = this.q('.goto-input');
@@ -1137,6 +1219,7 @@ export class ChartView {
         }, 0); break;
       default: this.main = c.addSeries(LWC.CandlestickSeries, { ...common, ...candle }, 0);
     }
+    this.main.attachPrimitive(this.sessionShading);
     this.main.attachPrimitive(this.drawings);
     this.main.attachPrimitive(this.countdown);
     c.panes()[0]?.setPreserveEmptyPane(true);
@@ -1233,6 +1316,11 @@ export class ChartView {
       first.attachPrimitive(prim);
       return { prim, target: first };
     });
+    if (!def.overlay) {
+      const sessPrim = new SessionShading(this);
+      first.attachPrimitive(sessPrim);
+      entry.fillPrims.push({ prim: sessPrim, target: first });
+    }
     if (isHidden(inst)) applyEntryVisibility(entry); // hidden with the eye button: stays hidden when rebuilt
   }
 
@@ -1740,18 +1828,46 @@ export class ChartView {
 
   syncExtButton() {
     const btn = this.q('.ext-toggle');
-    if (!btn) return;
-    btn.hidden = true;
     const on = extendedHours.on;
-    btn.classList.toggle('on', on);
-    btn.setAttribute('aria-pressed', String(on));
-    btn.title = on ? 'Extended Hours: ON (click for RTH only)' : 'Extended Hours: OFF (click for Pre/Post)';
-    const rightW = this.chart?.priceScale?.('right')?.width?.() || 60;
-    btn.style.right = `${rightW + 8}px`;
-    const gbtn = this.q('.goto-btn');
-    if (gbtn) gbtn.style.right = `${rightW + (this.isCrypto ? 8 : 52)}px`;
-    const gpop = this.q('.goto-pop');
-    if (gpop) gpop.style.right = `${rightW + 8}px`;
+    if (btn) {
+      btn.hidden = true;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.title = on ? 'Extended Hours: ON (click for RTH only)' : 'Extended Hours: OFF (click for Pre/Post)';
+      const rightW = this.chart?.priceScale?.('right')?.width?.() || 60;
+      btn.style.right = `${rightW + 8}px`;
+      const gbtn = this.q('.goto-btn');
+      if (gbtn) gbtn.style.right = `${rightW + (this.isCrypto ? 8 : 52)}px`;
+      const gpop = this.q('.goto-pop');
+      if (gpop) gpop.style.right = `${rightW + 8}px`;
+    }
+    this.syncSessionBadge();
+    this.sessionShading?.updateAllViews?.();
+    for (const entry of this.live.values()) {
+      for (const { prim } of entry.fillPrims || []) prim?.updateAllViews?.();
+    }
+  }
+
+  syncSessionBadge() {
+    const badge = this.q('.lg-sess');
+    if (!badge) return;
+    if (!isUsSessionSymbol(this.state.symbol)) {
+      badge.hidden = true;
+      return;
+    }
+    const sess = currentUsMarketSession();
+    const meta = sessionBadgeMeta(sess);
+    const on = extendedHours.on;
+    const icon = meta.id === 'pre'
+      ? '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="currentColor"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
+      : (meta.id === 'post' || meta.id === 'overnight')
+        ? '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M11.6 10.6A5.2 5.2 0 0 1 5.4 4.4a5.2 5.2 0 0 1 .5-2.2 5.8 5.8 0 1 0 7.9 7.9 5.2 5.2 0 0 1-2.2.5z" fill="currentColor"/></svg>'
+        : '<span class="lg-sess-dot" aria-hidden="true"></span>';
+    badge.className = `lg-sess lg-sess-${meta.tone}${on ? ' on' : ''}`;
+    badge.innerHTML = `${icon}<span>${on ? 'EXT' : 'RTH'}</span>`;
+    badge.hidden = false;
+    badge.setAttribute('aria-pressed', String(on));
+    badge.title = `${meta.label} · Market Session Layer ${on ? 'ON' : 'OFF'} (click to toggle Extended Hours)`;
   }
 
   toggleGoToDate() {
@@ -2054,20 +2170,25 @@ export class ChartView {
       this.updateTitle();
       this.applyAlertLines();
       this.setExtended(null); this.rthLive = null; // a new symbol starts without an extended-hours price
-      if (!this.replay && !/^(BINANCE|COINBASE|BYBIT|OKX|KRAKEN):/i.test(String(this.state.symbol || ''))) {
+      if (!this.replay && isUsSessionSymbol(this.state.symbol)) {
         const cleanSym = String(this.state.symbol || '').split(':').pop().replace(/^US\./i, '');
         if (cleanSym && !/[=^]|-USD$/i.test(cleanSym)) {
           fetch(`/api/yahoo/quotes?symbols=${encodeURIComponent(cleanSym)}`)
             .then((r) => (r.ok ? r.json() : []))
             .then((rows) => {
               const q = Array.isArray(rows) ? rows[0] : null;
-              if (q && Number.isFinite(q.price) && this.feed === f && !this.replay) {
-            this.meta.price = q.price;
-            this.applyExtLine();
-          }
-          if (q && Number.isFinite(q.extPrice) && this.feed === f && !this.replay) {
-                const hr = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', hour12: false }).format(new Date()));
-                const session = hr < 12 ? 0 : 2;
+              if (!q || this.feed !== f || this.replay) return;
+              if (q.name && (!this.meta.name || this.meta.name.toUpperCase() === this.meta.symbol?.toUpperCase() || this.meta.name.toUpperCase() === cleanSym.toUpperCase())) {
+                this.meta.name = q.name;
+                this.updateTitle();
+              }
+              if (Number.isFinite(q.price)) {
+                this.meta.price = q.price;
+                this.applyExtLine();
+              }
+              if (Number.isFinite(q.extPrice)) {
+                const sess = q.extSession || currentUsMarketSession();
+                const session = sess === 'pre' ? 0 : sess === 'overnight' ? 3 : 2;
                 this.setExtended({ price: q.extPrice, session, time: Math.floor(Date.now() / 1000) });
               }
             })
@@ -2239,12 +2360,14 @@ export class ChartView {
     el.hidden = !msg;
     if (!msg) return;
     const needsKey = code === 'NEEDS_KEY';
+    const needsMoomoo = this.source === 'MOOMOO' && /oauth|connect|auth|token|401|403|unauthorized|not connected/i.test(String(msg || ''));
     const ticker = esc(this.ticker);
-    el.innerHTML = `<div class="error-card"><b>${needsKey ? t('chart.err.needsKey', { ticker }) : t('chart.err.couldNotLoad', { ticker })}</b>
+    el.innerHTML = `<div class="error-card"><b>${needsKey ? t('chart.err.needsKey', { ticker }) : needsMoomoo ? `Connect Moomoo to load ${ticker}` : t('chart.err.couldNotLoad', { ticker })}</b>
       <span>${esc(msg)}</span>
       <div class="error-actions">
         ${needsKey ? `<button class="btn-primary" data-err="key">${t('chart.err.connectKey')}</button>` : ''}
-        <button class="${needsKey ? 'btn-ghost' : 'btn-primary'}" data-err="search">${needsKey ? t('chart.err.chartCrypto') : t('chart.err.searchAnother')}</button>
+        ${needsMoomoo ? '<button class="btn-primary" data-err="key">Connect Moomoo</button>' : ''}
+        <button class="${needsKey || needsMoomoo ? 'btn-ghost' : 'btn-primary'}" data-err="search">${needsKey ? t('chart.err.chartCrypto') : t('chart.err.searchAnother')}</button>
       </div></div>`;
     el.querySelector('[data-err="search"]').addEventListener('click', () => this.hooks.onSearch?.(this));
     el.querySelector('[data-err="key"]')?.addEventListener('click', () => this.hooks.onSettings?.(this));
@@ -3059,9 +3182,36 @@ export class ChartView {
   updateTitle() {
     const m = this.meta;
     const ticker = this.ticker;
-    const named = m.name && m.name !== ticker && this.feed;
-    this.q('.lg-name').textContent = named ? `${ticker} · ${m.name}` : ticker;
-    this.q('.lg-meta').textContent = `${this.tf.label} · ${(this.feed && m.exchange) || sourceName(this.state.symbol)}`;
+    const resolvedName = fallbackNameFor(this.state.symbol, m.name || '', '');
+    const named = resolvedName && resolvedName.toUpperCase() !== ticker.toUpperCase();
+    this.q('.lg-name').textContent = named ? `${ticker} · ${resolvedName}` : ticker;
+    const exch = this.source === 'MOOMOO'
+      ? (m.exchange && m.exchange !== 'US' ? m.exchange : 'Moomoo')
+      : ((this.feed && m.exchange) || sourceName(this.state.symbol));
+    this.q('.lg-meta').textContent = `${this.tf.label} · ${exch}`;
+    const logoEl = this.q('.lg-logo');
+    if (logoEl && logoEl.dataset.sym !== this.state.symbol) {
+      logoEl.dataset.sym = this.state.symbol;
+      const badge = fallbackBadgeFor(this.state.symbol);
+      const logoSym = logoSymbolFor(this.state.symbol);
+      const logoUrl = logoSym ? apiUrl(`api/logo/${encodeURIComponent(logoSym)}`) : '';
+      logoEl.dataset.kind = badge.kind;
+      logoEl.style.setProperty('--wl-badge-bg', badge.bg);
+      logoEl.style.setProperty('--wl-badge-fg', badge.fg);
+      logoEl.innerHTML = `<span class="lg-logo-txt">${esc(badge.label)}</span>${logoUrl ? `<img class="lg-logo-img" src="${esc(logoUrl)}" alt="" decoding="async" referrerpolicy="no-referrer" draggable="false">` : ''}`;
+      const img = logoEl.querySelector('.lg-logo-img');
+      if (img) {
+        const reveal = () => { img.dataset.loaded = '1'; };
+        if (img.complete) {
+          if (img.naturalWidth > 0) reveal();
+          else img.remove();
+        } else {
+          img.addEventListener('load', reveal, { once: true });
+          img.addEventListener('error', () => img.remove(), { once: true });
+        }
+      }
+    }
+    this.syncSessionBadge();
   }
 
   entryLabel(entry) {

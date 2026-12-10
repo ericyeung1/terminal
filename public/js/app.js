@@ -13,9 +13,12 @@ import { indicatorTemplateOf, indicatorsFromTemplate, layoutSnapshot } from './t
 import { savedListHtml, bindSavedList } from './saved-list.js';
 import { askConfirm } from './confirm-dialog.js';
 import {
-  PRESETS, FIELDS, palette, presetId, isCustomized, currentMode, applyAppearance, onAppearanceChange,
-  setPreset, setColor, resetColors,
+  PRESETS, FIELDS, palette, presetId, isCustomized, currentMode, uiStyle, applyAppearance, onAppearanceChange,
+  setPreset, setUiStyle, setColor, resetColors,
 } from './theme.js';
+import { cleanSidebarCollapsed, SIDEBAR_COLLAPSED_KEY } from './ui-style.js';
+import { parseEmbedParams, installEmbedBridge } from './embed-bridge.js';
+import { ResearchWorkspace } from './research-view.js';
 import { TOOLS, MAGNET_MODES } from './drawings.js';
 import { FavoriteToolsState, FavoriteToolsBar } from './favorite-tools.js';
 import { FavoriteActionsState, TOOLS_MENU_ACTION_SET, orderOverflowIds } from './favorite-actions.js';
@@ -35,7 +38,7 @@ import {
   loadCommunity, communityHtml, communityCount, communityEntry, installedCopy, installCommunity, fetchCommunityCode,
   setCommunityView, likeUrl, isOfficial, authorLabel,
 } from './community.js';
-import { settings, apiUrl, dataMode } from './env.js';
+import { settings, apiUrl, dataMode, onDataModeChange } from './env.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
@@ -59,8 +62,14 @@ import {
 // index.html's text in the UI language, before any code below reads or rewrites it.
 applyI18n();
 
-const POPOUT = new URLSearchParams(location.search).get('popout') === '1';
+const EMBED_CFG = parseEmbedParams(location.search);
+const EMBED = EMBED_CFG.embed;
+const POPOUT = new URLSearchParams(location.search).get('popout') === '1' || EMBED;
 if (POPOUT) document.body.classList.add('popout', 'wl-closed');
+if (EMBED) document.body.classList.add('embed');
+if (EMBED_CFG.mode) document.documentElement.dataset.theme = EMBED_CFG.mode;
+if (EMBED_CFG.style) setUiStyle(EMBED_CFG.style, { syncPreset: true, persist: false });
+let embedBridge = null;
 
 // A layout's panes drawn in a 20 × 14 box, 1 apart.
 const layoutIcon = (id) => {
@@ -521,6 +530,7 @@ $('#chart-type').innerHTML = CHART_TYPES.map(([k, label]) => `<option value="${k
 $('#ext-btn').addEventListener('click', () => {
   extendedHours.on = !extendedHours.on;
   for (const v of views) {
+    v.syncExtButton();
     if (!v.isCrypto) v.load();
   }
   multiReplay?.onExtendedHoursChanged();
@@ -740,6 +750,7 @@ function syncHeader() {
   $('#symbol-ticker').textContent = v.ticker;
   tfBar.sync(v.state.tf); // highlights it, adding a button if it isn't a favourite
   aiChat?.syncContext();
+  embedBridge?.notifySymbol(v.full, v.state.tf);
   // Extended hours only matter for stocks on intraday timeframes.
   $('#ext-btn').hidden = v.isCrypto;
   $('#ext-btn').classList.toggle('on', extendedHours.on);
@@ -752,9 +763,11 @@ function syncHeader() {
   const src = SOURCES[v.source];
   $('#source').textContent = src?.crypto
     ? t('app.src.crypto', { name: src.name })
-    : modeNow === 'static'
-      ? t('app.src.static')
-      : t('app.src.yahoo');
+    : v.source === 'MOOMOO'
+      ? 'Moomoo'
+      : modeNow === 'static'
+        ? t('app.src.static')
+        : t('app.src.yahoo');
 }
 
 // ---------------------------------------------------------------------------
@@ -1060,7 +1073,16 @@ function applyTheme(name) {
 $('#theme-btn').addEventListener('click', () => applyTheme(currentMode() === 'light' ? 'dark' : 'light'));
 
 const appearModal = $('#appearance-modal');
+function syncStyleSwitchUI() {
+  const cur = uiStyle();
+  for (const b of document.querySelectorAll('[data-ui-style-pick]')) {
+    const on = b.dataset.uiStylePick === cur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
+}
 function renderAppearance() {
+  syncStyleSwitchUI();
   const mode = currentMode();
   $('#appear-presets').innerHTML = Object.entries(PRESETS).map(([id, p]) => {
     const c = p[mode];
@@ -1089,6 +1111,14 @@ function openAppearance() {
 $('#appearance-btn').addEventListener('click', openAppearance);
 appearModal.addEventListener('click', (e) => {
   if (e.target === appearModal || e.target.closest('.close, .appear-done')) { appearModal.hidden = true; return; }
+  const styleBtn = e.target.closest('[data-ui-style-pick]');
+  if (styleBtn) {
+    setUiStyle(styleBtn.dataset.uiStylePick);
+    if (styleBtn.dataset.uiStylePick === 'classic') setWorkspaceView('chart');
+    renderAppearance();
+    queueMicrotask(() => { fitHeader(); window.dispatchEvent(new Event('resize')); });
+    return;
+  }
   const preset = e.target.closest('[data-preset]');
   if (preset) { setPreset(preset.dataset.preset); renderAppearance(); }
 });
@@ -1564,6 +1594,7 @@ $('#ed-btn').addEventListener('click', () => editor.toggle());
 const tester = new StrategyTester({
   getView: () => activeView, toast, alpacaKey: () => openAlpacaKey(),
   browseStrategies: () => { indCat = 'Community'; setCommunityView({ kind: 'strategy' }); openIndicators(); },
+  openYamlEditor: () => editor.openYamlStrategy(),
 });
 onAppearanceChange(() => tester.applyTheme());
 $('#st-btn').addEventListener('click', () => { tester.setView(activeView); tester.toggle(); });
@@ -1603,7 +1634,7 @@ $('#rp-btn').addEventListener('click', () => {
 // Screener: rows open on the active chart.
 const screener = new Screener({
   onPick: (full) => activeView?.setSymbol(full),
-  getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
+  getActiveSymbol: () => activeView?.state.symbol.replace(/^(YAHOO|MOOMOO):(?:US\.)?/i, ''),
 });
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
@@ -2116,6 +2147,119 @@ window.addEventListener('hashchange', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Obsidian Collapsible Left Sidebar, Slide-Over Drawer & 4-Tier Research View
+// ---------------------------------------------------------------------------
+
+const sidebarEl = $('#app-sidebar');
+const sidebarBackdrop = $('#app-sidebar-backdrop');
+const navDrawerBtn = $('#nav-drawer-btn');
+const sbToggleBtn = $('#sb-toggle-btn');
+const sbToggleLabel = $('#sb-toggle-label');
+const researchEl = $('#research-view');
+
+let navCollapsed = cleanSidebarCollapsed(store.get(SIDEBAR_COLLAPSED_KEY, true));
+function applySidebarCollapsed(collapsed) {
+  navCollapsed = !!collapsed;
+  document.body.classList.toggle('nav-collapsed', navCollapsed);
+  if (sbToggleLabel) sbToggleLabel.textContent = navCollapsed ? 'Expand' : 'Collapse';
+  if (sbToggleBtn) sbToggleBtn.setAttribute('aria-expanded', String(!navCollapsed));
+  store.set(SIDEBAR_COLLAPSED_KEY, navCollapsed);
+  queueMicrotask(() => { fitHeader(); window.dispatchEvent(new Event('resize')); });
+}
+applySidebarCollapsed(navCollapsed);
+
+function setSidebarDrawer(open) {
+  document.body.classList.toggle('sb-drawer-open', !!open);
+  if (sidebarBackdrop) sidebarBackdrop.hidden = !open;
+}
+
+const researchWorkspace = researchEl ? new ResearchWorkspace(researchEl, {
+  getWatchlist: () => ({ items: watchlistList?.items || [], quotes: watchlistList?.quotes || new Map() }),
+  getActiveSymbol: () => activeView?.full || '',
+  getActiveTf: () => activeView?.state?.tf?.toUpperCase() || '1H',
+  getFearGreed: () => fearGreed?.data || null,
+  getAlerts: () => alerts?.list || [],
+  onOpenChart: (sym) => {
+    setWorkspaceView('chart');
+    if (sym && activeView && sym !== activeView.full) activeView.setSymbol(sym);
+  },
+  onOpenScreener: () => {
+    setWorkspaceView('chart');
+    screener?.toggle();
+  },
+  onOpenOptions: (sym) => {
+    setWorkspaceView('chart');
+    if (sym && activeView && sym !== activeView.full) activeView.setSymbol(sym);
+    optionsPanel?.toggle();
+  },
+  onOpenAi: (sym) => {
+    if (sym && activeView && sym !== activeView.full) activeView.setSymbol(sym);
+    setWorkspaceView('chart');
+    $('#ai-btn')?.click();
+  },
+  onOpenAlerts: () => {
+    setWorkspaceView('chart');
+    document.body.classList.remove('wl-closed');
+    showTab('alerts');
+  },
+}) : null;
+
+function setWorkspaceView(view) {
+  const isResearch = view === 'research' && !!researchWorkspace;
+  document.body.classList.toggle('research-open', isResearch);
+  if (isResearch) {
+    researchWorkspace.show();
+  } else {
+    researchWorkspace?.hide();
+    queueMicrotask(() => window.dispatchEvent(new Event('resize')));
+  }
+  if (sidebarEl) {
+    for (const b of sidebarEl.querySelectorAll('[data-sb-view]')) {
+      b.classList.toggle('on', b.dataset.sbView === (isResearch ? 'research' : 'chart'));
+    }
+  }
+}
+
+window.__wicklineOpenResearch = () => {
+  setSidebarDrawer(false);
+  setWorkspaceView('research');
+};
+window.__wicklineToggleDrawer = (open) => setSidebarDrawer(open !== undefined ? open : !document.body.classList.contains('sb-drawer-open'));
+
+navDrawerBtn?.addEventListener('click', () => setSidebarDrawer(!document.body.classList.contains('sb-drawer-open')));
+sidebarBackdrop?.addEventListener('click', () => setSidebarDrawer(false));
+$('#sb-close-drawer')?.addEventListener('click', () => setSidebarDrawer(false));
+sbToggleBtn?.addEventListener('click', () => applySidebarCollapsed(!navCollapsed));
+
+sidebarEl?.addEventListener('click', (e) => {
+  const viewBtn = e.target.closest('[data-sb-view]');
+  if (viewBtn) {
+    setSidebarDrawer(false);
+    setWorkspaceView(viewBtn.dataset.sbView);
+    return;
+  }
+  const actBtn = e.target.closest('[data-sb-act]');
+  if (actBtn) {
+    setSidebarDrawer(false);
+    if (actBtn.dataset.sbAct !== 'appearance-btn') setWorkspaceView('chart');
+    document.getElementById(actBtn.dataset.sbAct)?.click();
+  }
+});
+
+// Cross-platform embed postMessage bridge
+embedBridge = installEmbedBridge({
+  embed: EMBED,
+  onSymbol: (sym) => { if (activeView) activeView.setSymbol(sym); },
+  onTimeframe: (tf) => { const id = tfIdOf(tf); if (id && activeView) activeView.setTimeframe(id); },
+  onStyle: (st) => {
+    setUiStyle(st, { syncPreset: true, persist: false });
+    if (st === 'classic') setWorkspaceView('chart');
+    queueMicrotask(() => { fitHeader(); window.dispatchEvent(new Event('resize')); });
+  },
+  onMode: (m) => applyTheme(m),
+});
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 
@@ -2124,7 +2268,9 @@ renderToolbar();
 setWatchlist(watchSymbols);
 renderAlerts();
 applyLayout(ws.layout);
-dataMode().then((mode) => {
+if (EMBED_CFG.symbol && activeView) activeView.setSymbol(EMBED_CFG.symbol);
+if (EMBED_CFG.tf && tfIdOf(EMBED_CFG.tf) && activeView) activeView.setTimeframe(tfIdOf(EMBED_CFG.tf));
+const applyDetectedMode = (mode) => {
   modeNow = mode;
   document.body.dataset.mode = mode;
   buildMarketSelect(mode === 'server');
@@ -2137,7 +2283,9 @@ dataMode().then((mode) => {
       if (tag && j?.version) tag.textContent = `v${j.version}`;
     }).catch(() => {});
   }
-});
+};
+onDataModeChange(applyDetectedMode);
+dataMode().then(applyDetectedMode);
 if (POPOUT) document.title = `${activeView.ticker} · Wickline`;
 
 // Desktop app: tell the user when a newer version is on GitHub Releases (they can turn it off).

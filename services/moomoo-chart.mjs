@@ -73,6 +73,7 @@ export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRa
     const ktype = MOOMOO_KTYPE[tf] || 2;
     const isDaily = ktype === 2 || ktype === 3 || ktype === 4;
     const ext = prepost && !isDaily ? 1 : 0;
+    const isUs = code.startsWith('US.');
     const tz = code.startsWith('HK.') ? 'Asia/Hong_Kong' : 'America/New_York';
     const nowOff = offsetAt(tz, Math.floor(Date.now() / 1000), code.startsWith('HK.') ? 28800 : -18000);
 
@@ -81,7 +82,7 @@ export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRa
     let bars = moomooParseBars(curList, isDaily, tz, nowOff, Number(curData.volume_precision || 0));
     const name = curList[0]?.name || code;
 
-    if (ext === 1 && code.startsWith('US.')) {
+    if (ext === 1 && isUs) {
       try {
         const ovData = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=2`);
         const ovBars = moomooParseBars(ovData.kline_list || [], isDaily, tz, nowOff, Number(ovData.volume_precision || 0));
@@ -105,13 +106,26 @@ export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRa
             ? cached.nextTime
             : (earliestUtc > 0 ? earliestUtc * 1000 - 1000 : 0);
           const startTok = (cached && Date.now() - cached.t < MOOMOO_HIST_TTL) ? cached.pageToken : '';
-          const hist = await moomooFetchHistoryPages({
-            code, ktype, ext, isDaily, tz, nowOff,
-            startNextTime: startNext,
-            startPageToken: startTok,
-            targetCount: need,
-            maxPages: Math.ceil(need / 300) + 5,
-          }).catch(() => ({ bars: [], nextTime: 0, pageToken: '', hasMore: false }));
+          const pages = Math.ceil(need / 300) + 5;
+          const [hist, ovHist] = await Promise.all([
+            moomooFetchHistoryPages({
+              code, ktype, ext, isDaily, tz, nowOff,
+              startNextTime: startNext,
+              startPageToken: startTok,
+              targetCount: need,
+              maxPages: pages,
+            }).catch(() => ({ bars: [], nextTime: 0, pageToken: '', hasMore: false })),
+            ext === 1 && isUs && startNext > 0
+              ? moomooFetchHistoryPages({
+                  code, ktype, ext: 2, isDaily, tz, nowOff,
+                  startNextTime: startNext,
+                  startPageToken: '',
+                  targetCount: Math.min(need, 2000),
+                  maxPages: Math.min(pages, 8),
+                }).catch(() => ({ bars: [], nextTime: 0, pageToken: '', hasMore: false }))
+              : Promise.resolve({ bars: [] }),
+          ]);
+          if (ovHist.bars?.length) base = moomooMergeBars(ovHist.bars, base);
           base = moomooMergeBars(hist.bars, base);
           if (moomooHistCache.size > 60) moomooHistCache.clear();
           moomooHistCache.set(cacheKey, { t: Date.now(), bars: base, nextTime: hist.nextTime, pageToken: hist.pageToken, hasMore: hist.hasMore, name });
@@ -126,7 +140,7 @@ export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRa
         symbol: code,
         name,
         currency: code.startsWith('HK.') ? 'HKD' : 'USD',
-        exchange: code.split('.')[0] || 'US',
+        exchange: code.startsWith('HK.') ? 'HKEX · Moomoo' : 'Moomoo',
         type: 'EQUITY',
         precision: 2,
         price: last?.close ?? null,
@@ -142,18 +156,34 @@ export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRa
     const ktype = MOOMOO_KTYPE[tf] || 2;
     const isDaily = ktype === 2 || ktype === 3 || ktype === 4;
     const ext = prepost && !isDaily ? 1 : 0;
+    const isUs = code.startsWith('US.');
     const tz = code.startsWith('HK.') ? 'Asia/Hong_Kong' : 'America/New_York';
     const nowOff = offsetAt(tz, Math.floor(Date.now() / 1000), code.startsWith('HK.') ? 28800 : -18000);
     const beforeUtc = isDaily ? beforeChartSec : beforeChartSec - offsetAt(tz, beforeChartSec - nowOff, nowOff);
-    const hist = await moomooFetchHistoryPages({
-      code, ktype, ext, isDaily, tz, nowOff,
-      startNextTime: Math.floor(beforeUtc) * 1000 - 1000,
-      startPageToken: '',
-      targetCount: Math.min(Math.max(count, 370), 5000),
-      maxPages: Math.ceil(Math.min(Math.max(count, 370), 5000) / 300) + 2,
-    });
+    const targetCount = Math.min(Math.max(count, 370), 5000);
+    const maxPages = Math.ceil(targetCount / 300) + 2;
+    const startNextTime = Math.floor(beforeUtc) * 1000 - 1000;
+    const [hist, ovHist] = await Promise.all([
+      moomooFetchHistoryPages({
+        code, ktype, ext, isDaily, tz, nowOff,
+        startNextTime,
+        startPageToken: '',
+        targetCount,
+        maxPages,
+      }),
+      ext === 1 && isUs && startNextTime > 0
+        ? moomooFetchHistoryPages({
+            code, ktype, ext: 2, isDaily, tz, nowOff,
+            startNextTime,
+            startPageToken: '',
+            targetCount: Math.min(targetCount, 1500),
+            maxPages: Math.min(maxPages, 6),
+          }).catch(() => ({ bars: [] }))
+        : Promise.resolve({ bars: [] }),
+    ]);
+    const merged = ovHist.bars?.length ? moomooMergeBars(ovHist.bars, hist.bars) : hist.bars;
     return {
-      bars: hist.bars.filter((b) => b.time < beforeChartSec),
+      bars: merged.filter((b) => b.time < beforeChartSec),
       done: !hist.hasMore,
     };
   }

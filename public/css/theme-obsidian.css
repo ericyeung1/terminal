@@ -60,7 +60,7 @@
 :root[data-preset="obsidian"] .lg-row,
 :root[data-preset="obsidian"] .tr-ticket input[type="number"],
 :root[data-preset="obsidian"] .risk-results b,
-:root[data-preset="obsidian"] #wl-rows .wl-row > :not(.wl-sym),
+:root[data-preset="obsidian"] #wl-rows .wl-row > :not(.wl-sym):not(.wl-logo):not(.wl-flag),
 :root[data-preset="obsidian"] #wl-rows .wl-hdr {
   font-family: var(--ob-mono);
   font-variant-numeric: tabular-nums;

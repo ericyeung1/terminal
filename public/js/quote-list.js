@@ -3,6 +3,8 @@
 // responsive columns, magnetic splitter resize, density toggle, and row context menu).
 
 import { QuoteStream, displayTicker, sourceName } from './datafeed.js';
+import { apiUrl } from './env.js';
+import { currentUsMarketSession, isUsSessionSymbol } from './market-sessions.js';
 import { esc, formatNumber, smartDecimals, fixed } from './util.js';
 import { t } from './i18n.js';
 import {
@@ -24,20 +26,58 @@ import {
   sortWatchlistItems,
 } from './watchlist-layout.js';
 
-const _WL_PREFS_KEY = 'wickline.wlPrefs.v3';
+import {
+  WATCHLIST_FLAG_COLORS,
+  isValidFlagColor,
+  toggleFlagColor,
+  logoSymbolFor,
+  fallbackBadgeFor,
+  fallbackNameFor,
+  formatSignedDelta,
+  formatSignedPct,
+} from './watchlist-icons.js';
+
+const _WL_PREFS_KEY = 'wickline.wlPrefs.v4';
+const _WL_PREFS_OLD_KEY = 'wickline.wlPrefs.v3';
+const _WL_FLAGS_KEY = 'wickline.wlFlags.v1';
 const _WL_WIDTH_KEY = 'wl.width';
-const _WL_WIDTH_VER_KEY = 'wl.width.v8';
+const _WL_WIDTH_VER_KEY = 'wl.width.v10';
+const _TV_DEFAULT_WIDTH = 324;
 
 const ICON_STAR = '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="currentColor"/></svg>';
 const ICON_ARROW = '<svg viewBox="0 0 24 24" width="12" height="12"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_MOON = '<svg class="wl-sess-ico wl-sess-post" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M11.6 10.6A5.2 5.2 0 0 1 5.4 4.4a5.2 5.2 0 0 1 .5-2.2 5.8 5.8 0 1 0 7.9 7.9 5.2 5.2 0 0 1-2.2.5z" fill="currentColor"/></svg>';
+const ICON_SUN = '<svg class="wl-sess-ico wl-sess-pre" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="8" cy="8" r="3.1" fill="currentColor"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 const DRAG_START = 5;
+
+function _loadWlFlags() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_WL_FLAGS_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      const clean = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (isValidFlagColor(v)) clean[k] = v;
+      }
+      return clean;
+    }
+  } catch {}
+  return {};
+}
+
+function _saveWlFlags(flags) {
+  try { localStorage.setItem(_WL_FLAGS_KEY, JSON.stringify(flags)); } catch {}
+}
 
 function _loadWlPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(_WL_PREFS_KEY) || 'null');
     if (raw && typeof raw === 'object') return normalizePrefs(raw);
+    const old = JSON.parse(localStorage.getItem(_WL_PREFS_OLD_KEY) || 'null');
+    if (old && typeof old === 'object') {
+      return normalizePrefs({ ...old, density: 'card' });
+    }
   } catch {}
-  return normalizePrefs(DEFAULT_WL_PREFS);
+  return normalizePrefs({ ...DEFAULT_WL_PREFS, density: 'card' });
 }
 
 function _saveWlPrefs(prefs) {
@@ -102,7 +142,9 @@ function _applyWlLayout(widthOverride) {
 
   const tracks = buildGridTracks(resolved, prefs.colWidths);
 
-  st.textContent = `
+  st.textContent = resolved.density === 'card'
+    ? ''
+    : `
     #wl-rows .wl-hdr, #wl-rows .wl-row { grid-template-columns: ${tracks.join(' ')} !important; min-width: 0 !important; }
     ${resolved.last ? '' : '#wl-rows .wl-h-last-cell, #wl-rows .wl-row .wl-price { display:none !important; }'}
     ${resolved.chg ? '' : '#wl-rows .wl-h-chg-cell, #wl-rows .wl-row .wl-chg { display:none !important; }'}
@@ -154,11 +196,11 @@ export function openWlColPicker(btn) {
           </div>
         </div>
         <div class="wl-pop-section">
-          <div class="wl-pop-title">Row Density</div>
-          <div class="wl-seg" role="group" aria-label="Row density">
-            <button type="button" class="wl-seg-btn${prefs.density === 'default' ? ' on' : ''}" data-density="default">Default</button>
+          <div class="wl-pop-title">Watchlist Style</div>
+          <div class="wl-seg" role="group" aria-label="Watchlist style">
+            <button type="button" class="wl-seg-btn${prefs.density === 'card' ? ' on' : ''}" data-density="card">TradingView</button>
+            <button type="button" class="wl-seg-btn${prefs.density === 'default' ? ' on' : ''}" data-density="default">Table</button>
             <button type="button" class="wl-seg-btn${prefs.density === 'compact' ? ' on' : ''}" data-density="compact">Compact</button>
-            <button type="button" class="wl-seg-btn${prefs.density === 'card' ? ' on' : ''}" data-density="card">Card</button>
           </div>
         </div>
       </div>
@@ -184,8 +226,8 @@ export function openWlColPicker(btn) {
   pop.style.left = `${Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8))}px`;
 
   pop.addEventListener('click', (ev) => {
-    const presetBtn = ev.target.closest('[data-preset]');
-    if (presetBtn) {
+    const presetBtn = ev.target.closest('button[data-preset]');
+    if (presetBtn && pop.contains(presetBtn)) {
       const p = WL_PRESETS.find((x) => x.id === presetBtn.dataset.preset);
       if (p) {
         document.body.classList.remove('wl-closed');
@@ -195,8 +237,8 @@ export function openWlColPicker(btn) {
       }
       return;
     }
-    const modeBtn = ev.target.closest('[data-mode]');
-    if (modeBtn) {
+    const modeBtn = ev.target.closest('button[data-mode]');
+    if (modeBtn && pop.contains(modeBtn)) {
       const prefs = _loadWlPrefs();
       const nextMode = modeBtn.dataset.mode === 'manual' ? 'manual' : 'auto';
       if (nextMode === 'manual' && prefs.mode === 'auto') {
@@ -209,8 +251,8 @@ export function openWlColPicker(btn) {
       renderPop();
       return;
     }
-    const resetColsBtn = ev.target.closest('[data-reset-cols]');
-    if (resetColsBtn) {
+    const resetColsBtn = ev.target.closest('button[data-reset-cols]');
+    if (resetColsBtn && pop.contains(resetColsBtn)) {
       const prefs = _loadWlPrefs();
       prefs.colWidths = {};
       _saveWlPrefs(prefs);
@@ -218,13 +260,17 @@ export function openWlColPicker(btn) {
       renderPop();
       return;
     }
-    const densBtn = ev.target.closest('[data-density]');
-    if (densBtn) {
+    const densBtn = ev.target.closest('button[data-density]');
+    if (densBtn && pop.contains(densBtn)) {
       const prefs = _loadWlPrefs();
       const d = densBtn.dataset.density;
       prefs.density = d === 'compact' || d === 'card' ? d : 'default';
       _saveWlPrefs(prefs);
-      _applyWlLayout();
+      if (prefs.density === 'card' && window.innerWidth > 900 && _currentWlWidth() < 268) {
+        _setWlWidth(_TV_DEFAULT_WIDTH, { persist: true, immediateResize: true });
+      } else {
+        _applyWlLayout();
+      }
       renderPop();
     }
   });
@@ -285,6 +331,14 @@ function _fmtWlVol(v) {
   return String(Math.round(v));
 }
 
+function _fmtWlVolCompact(v) {
+  if (!Number.isFinite(v) || v <= 0) return '';
+  if (v >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+  return String(Math.round(v));
+}
+
 function _closeRowContextMenu() {
   document.querySelectorAll('.wl-ctx-menu').forEach((n) => n.remove());
 }
@@ -303,6 +357,7 @@ export class QuoteList {
     this.filter = '';
     this.sort = { col: null, dir: null };
     this.quotes = new Map();
+    this.flags = _loadWlFlags();
     this._replayClock = window.__wicklineReplayClock || 0;
     this._replayTimer = null;
     this.stream = new QuoteStream((full, q) => {
@@ -351,6 +406,11 @@ export class QuoteList {
 
       const row = e.target.closest('.wl-row');
       if (!row) return;
+      if (e.target.closest('.wl-flag')) {
+        e.stopPropagation();
+        this.setFlag(row.dataset.sym, toggleFlagColor(this.flags[row.dataset.sym] || null));
+        return;
+      }
       if (e.target.closest('.wl-del')) { this.opts.onRemove?.(row.dataset.sym); return; }
       if (e.target.closest('.wl-star')) { this.opts.onStar?.(row.dataset.sym); this.refreshStars(); return; }
       this.opts.onSelect(row.dataset.sym);
@@ -425,20 +485,40 @@ export class QuoteList {
     });
   }
 
+  setFlag(full, color) {
+    if (!full) return;
+    if (isValidFlagColor(color)) this.flags[full] = color;
+    else delete this.flags[full];
+    _saveWlFlags(this.flags);
+    const row = this.el.querySelector(`.wl-row[data-sym="${CSS.escape(full)}"]`);
+    if (row) {
+      if (this.flags[full]) row.dataset.flag = this.flags[full];
+      else delete row.dataset.flag;
+      const btn = row.querySelector('.wl-flag');
+      if (btn) btn.setAttribute('aria-pressed', String(Boolean(this.flags[full])));
+    }
+  }
+
   _openContextMenu(full, x, y) {
     _closeRowContextMenu();
     const menu = document.createElement('div');
     menu.className = 'wl-ctx-menu';
     menu.setAttribute('role', 'menu');
     const ticker = displayTicker(full);
+    const curFlag = this.flags[full] || '';
+    const flagSwatches = `
+      <div class="wl-ctx-flags" role="group" aria-label="Flag color">
+        ${WATCHLIST_FLAG_COLORS.map((f) => `<button type="button" class="wl-ctx-flag${curFlag === f.id ? ' on' : ''}" data-flag-pick="${f.id}" title="Flag ${f.label}" aria-label="Flag ${ticker} ${f.label}" style="--flag-c:${f.hex}"></button>`).join('')}
+        ${curFlag ? `<button type="button" class="wl-ctx-flag-clear" data-flag-pick="" title="Clear flag" aria-label="Clear flag">×</button>` : ''}
+      </div>`;
     const actions = [];
     if (this.opts.onAlert) actions.push({ id: 'alert', label: `Create alert on ${ticker}` });
     if (this.opts.onCopy) actions.push({ id: 'copy', label: `Copy ticker (${ticker})` });
     if (this.opts.onRemove) actions.push({ id: 'remove', label: `Remove ${ticker}`, danger: true });
-    menu.innerHTML = actions.map((a) => `<button type="button" role="menuitem" class="wl-ctx-item${a.danger ? ' danger' : ''}" data-act="${a.id}">${esc(a.label)}</button>`).join('');
+    menu.innerHTML = flagSwatches + actions.map((a) => `<button type="button" role="menuitem" class="wl-ctx-item${a.danger ? ' danger' : ''}" data-act="${a.id}">${esc(a.label)}</button>`).join('');
     document.body.appendChild(menu);
     const mw = menu.offsetWidth || 180;
-    const mh = menu.offsetHeight || 110;
+    const mh = menu.offsetHeight || 140;
     menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - mw - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - mh - 8))}px`;
 
@@ -450,6 +530,12 @@ export class QuoteList {
     const onOutside = (ev) => { if (!menu.contains(ev.target)) dismiss(); };
     const onEsc = (ev) => { if (ev.key === 'Escape') dismiss(); };
     menu.addEventListener('click', (ev) => {
+      const flagPick = ev.target.closest('[data-flag-pick]');
+      if (flagPick) {
+        this.setFlag(full, flagPick.dataset.flagPick || null);
+        dismiss();
+        return;
+      }
       const item = ev.target.closest('[data-act]');
       if (!item) return;
       const act = item.dataset.act;
@@ -540,7 +626,7 @@ export class QuoteList {
     const isFiltering = this.filter.trim().length > 0;
     const filtered = filterWatchlistItems(this.items, this.filter, (it) => ({
       ticker: displayTicker(it.full),
-      name: it.name || '',
+      name: this.quotes.get(it.full)?.name || fallbackNameFor(it.full, it.name || '', sourceName(it.full)),
       source: sourceName(it.full),
     }));
     const visible = sortWatchlistItems(filtered, this.quotes, this.sort, displayTicker);
@@ -581,13 +667,24 @@ export class QuoteList {
           <button type="button" class="wl-sec-del" title="${esc(t('wl.deleteSection'))}" aria-label="${esc(t('wl.deleteSection'))}">×</button>
         </div>`;
       }
+      const ticker = displayTicker(it.full);
+      const qName = this.quotes.get(it.full)?.name;
+      const subtitle = fallbackNameFor(it.full, qName || it.name || '', sourceName(it.full));
+      const logoSym = logoSymbolFor(it.full);
+      const badge = fallbackBadgeFor(it.full);
+      const flag = this.flags[it.full] || '';
+      const flagAttr = flag ? ` data-flag="${esc(flag)}"` : '';
+      const logoUrl = logoSym ? apiUrl(`api/logo/${encodeURIComponent(logoSym)}`) : '';
       return `
-      <div class="wl-row${it.full === this.active ? ' active' : ''}" data-i="${idx}" data-sym="${esc(it.full)}" title="${esc(it.name || displayTicker(it.full))}"${hidden ? ' hidden' : ''}>
+      <div class="wl-row${it.full === this.active ? ' active' : ''}" data-i="${idx}" data-sym="${esc(it.full)}"${flagAttr} title="${esc(subtitle || ticker)}"${hidden ? ' hidden' : ''}>
         ${this.opts.onMove ? '<span class="wl-grip" aria-hidden="true"></span>' : ''}
-        <span class="wl-logo" aria-hidden="true">${esc(displayTicker(it.full).charAt(0))}${/^[A-Z][A-Z0-9.-]{0,9}$/.test(displayTicker(it.full)) ? `<img class="wl-logo-img" src="/api/logo/${esc(displayTicker(it.full))}" alt="" loading="lazy" decoding="async" draggable="false">` : ''}</span>
-        <span class="wl-sym"><b>${esc(displayTicker(it.full))}</b><small>${esc(it.name || sourceName(it.full))}</small></span>
+        <button type="button" class="wl-flag" title="Flag ${esc(ticker)}" aria-label="Flag ${esc(ticker)}" aria-pressed="${Boolean(flag)}"></button>
+        <span class="wl-logo" data-kind="${esc(badge.kind)}" style="--wl-badge-bg:${esc(badge.bg)};--wl-badge-fg:${esc(badge.fg)}" aria-hidden="true"><span class="wl-logo-txt">${esc(badge.label)}</span>${logoUrl ? `<img class="wl-logo-img" src="${esc(logoUrl)}" alt="" decoding="async" referrerpolicy="no-referrer" draggable="false">` : ''}</span>
+        <span class="wl-sym"><b>${esc(ticker)}</b><small>${esc(subtitle)}</small></span>
         <span class="wl-price"><span class="wl-val">—</span><small class="wl-sub-ext" hidden></small></span>
-        <span class="wl-chg"><span class="wl-val">—</span><small class="wl-sub-ext" hidden></small></span>
+        <span class="wl-chg"><span class="wl-chg-abs" hidden></span><span class="wl-val">—</span><small class="wl-sub-ext" hidden></small></span>
+        <span class="wl-tv-vol" hidden></span>
+        <span class="wl-tv-ext" hidden></span>
         <span class="wl-ext">—</span>
         <span class="wl-ext-chg">—</span>
         <span class="wl-vol">—</span>
@@ -601,7 +698,30 @@ export class QuoteList {
     const emptyMsg = isFiltering
       ? `No symbols matching "${this.filter.trim()}"`
       : (this.opts.empty || t('mk.nothingHere'));
+    if (!this._logoErrBound) {
+      this._logoErrBound = true;
+      this.el.addEventListener('load', (ev) => {
+        if (ev.target?.classList?.contains('wl-logo-img')) {
+          ev.target.dataset.loaded = '1';
+          ev.target.parentElement?.classList.add('has-img');
+        }
+      }, true);
+      this.el.addEventListener('error', (ev) => {
+        if (ev.target?.classList?.contains('wl-logo-img')) ev.target.remove();
+      }, true);
+    }
     this.el.innerHTML = hdr + (rowsHtml || `<div class="wl-empty">${esc(emptyMsg)}</div>`);
+    // Synchronously reveal logos already satisfied from browser HTTP cache
+    for (const img of this.el.querySelectorAll('.wl-logo-img')) {
+      if (img.complete) {
+        if (img.naturalWidth > 0) {
+          img.dataset.loaded = '1';
+          img.parentElement?.classList.add('has-img');
+        } else {
+          img.remove();
+        }
+      }
+    }
     const moomooState = window.__wicklineMoomooConnectionState?.();
     const hasMoomoo = visible.some((it) => String(it.full || '').startsWith('MOOMOO:'));
     if (hasMoomoo && moomooState?.checked && !moomooState.connected) {
@@ -614,12 +734,6 @@ export class QuoteList {
       this.el.prepend(hint);
     }
     this.el.scrollTop = scroll;
-    if (!this._logoErrBound) {
-      this._logoErrBound = true;
-      this.el.addEventListener('error', (ev) => {
-        if (ev.target?.classList?.contains('wl-logo-img')) ev.target.remove();
-      }, true);
-    }
     if (this._replayClock > 0) this._syncReplayBadge(this._replayClock);
     for (const [full, q] of this.quotes) this.paint(full, q, false);
     this.refreshStars();
@@ -738,12 +852,20 @@ export class QuoteList {
   paint(full, q, flash, extFlash = false) {
     const row = this.el.querySelector(`.wl-row[data-sym="${CSS.escape(full)}"]`);
     if (!row) return;
+    if (q.name) {
+      const cleanName = fallbackNameFor(full, q.name, sourceName(full));
+      const sub = row.querySelector('.wl-sym small');
+      if (sub && cleanName && sub.textContent !== cleanName) sub.textContent = cleanName;
+      if (cleanName) row.title = cleanName;
+    }
     const priceWrap = row.querySelector('.wl-price');
     const chgWrap = row.querySelector('.wl-chg');
     const priceVal = priceWrap?.querySelector('.wl-val') || priceWrap;
     const chgVal = chgWrap?.querySelector('.wl-val') || chgWrap;
+    const chgAbsEl = chgWrap?.querySelector('.wl-chg-abs');
     const priceSub = priceWrap?.querySelector('.wl-sub-ext');
     const chgSub = chgWrap?.querySelector('.wl-sub-ext');
+    const tvExtEl = row.querySelector('.wl-tv-ext');
 
     const prec = q.precision ?? smartDecimals(q.price);
     if (priceVal) {
@@ -756,19 +878,40 @@ export class QuoteList {
       }
     }
 
+    const changeAbs = Number.isFinite(q.changeAbs)
+      ? q.changeAbs
+      : (Number.isFinite(q.price) && Number.isFinite(q.change) && (1 + q.change / 100) !== 0
+        ? q.price - q.price / (1 + q.change / 100)
+        : null);
+
     if (q.change == null || !Number.isFinite(q.change)) {
       if (chgVal) chgVal.textContent = '—';
+      if (chgAbsEl) { chgAbsEl.textContent = ''; chgAbsEl.hidden = true; }
       chgWrap?.classList.remove('up', 'down');
     } else {
-      if (chgVal) chgVal.textContent = `${q.change >= 0 ? '+' : ''}${fixed(q.change, 2)}%`;
+      if (chgVal) chgVal.textContent = formatSignedPct(q.change);
+      if (chgAbsEl) {
+        if (Number.isFinite(changeAbs)) {
+          chgAbsEl.textContent = formatSignedDelta(changeAbs, prec);
+          chgAbsEl.hidden = false;
+        } else {
+          chgAbsEl.textContent = '';
+          chgAbsEl.hidden = true;
+        }
+      }
       chgWrap?.classList.toggle('up', q.change >= 0);
       chgWrap?.classList.toggle('down', q.change < 0);
     }
 
     const hasExt = Number.isFinite(q.extPrice);
-    const extFmt = hasExt ? formatNumber(q.extPrice, q.precision ?? smartDecimals(q.extPrice)) : '';
+    const extPrec = q.precision ?? smartDecimals(q.extPrice);
+    const extFmt = hasExt ? formatNumber(q.extPrice, extPrec) : '';
     const hasExtChg = Number.isFinite(q.extChange);
-    const extChgFmt = hasExtChg ? `${q.extChange >= 0 ? '+' : ''}${fixed(q.extChange, 2)}%` : '';
+    const extChgFmt = hasExtChg ? formatSignedPct(q.extChange) : '';
+    const extAbs = Number.isFinite(q.extChangeAbs)
+      ? q.extChangeAbs
+      : (hasExt && Number.isFinite(q.price) ? q.extPrice - q.price : null);
+    const extAbsFmt = Number.isFinite(extAbs) ? formatSignedDelta(extAbs, extPrec) : '';
 
     if (priceSub) {
       if (hasExt) {
@@ -790,6 +933,42 @@ export class QuoteList {
         chgSub.hidden = true;
       }
     }
+    const tvVolEl = row.querySelector('.wl-tv-vol');
+    const volText = _fmtWlVol(q.volume);
+    const hasVol = volText !== '—';
+    const isUsEquity = isUsSessionSymbol(full);
+    const curSess = isUsEquity ? currentUsMarketSession() : 'rth';
+    const showNoExtTrades = !hasExt && isUsEquity && (curSess === 'post' || curSess === 'pre' || curSess === 'overnight');
+
+    let showExtRow = false;
+    if (tvExtEl) {
+      if (hasExt) {
+        const sessIcon = q.extSession === 'pre' ? ICON_SUN : ICON_MOON;
+        const deltaCls = hasExtChg ? (q.extChange >= 0 ? 'up' : 'down') : '';
+        tvExtEl.innerHTML = `<span class="wl-tv-ext-p">${sessIcon}${esc(extFmt)}</span>${hasExtChg ? `<span class="wl-tv-ext-d ${deltaCls}">${extAbsFmt ? `${esc(extAbsFmt)} ` : ''}${esc(extChgFmt)}</span>` : ''}`;
+        tvExtEl.hidden = false;
+        showExtRow = true;
+      } else if (showNoExtTrades) {
+        const sessIcon = curSess === 'pre' ? ICON_SUN : ICON_MOON;
+        tvExtEl.innerHTML = `<span class="wl-tv-ext-none">${sessIcon}No trades</span>`;
+        tvExtEl.hidden = false;
+        showExtRow = true;
+      } else {
+        tvExtEl.innerHTML = '';
+        tvExtEl.hidden = true;
+      }
+    }
+    if (tvVolEl) {
+      const compactVol = _fmtWlVolCompact(q.volume);
+      if (compactVol) {
+        tvVolEl.textContent = `Vol ${compactVol}`;
+        tvVolEl.hidden = false;
+      } else {
+        tvVolEl.textContent = '';
+        tvVolEl.hidden = true;
+      }
+    }
+    row.classList.toggle('has-ext', showExtRow || hasVol);
 
     const extEl = row.querySelector('.wl-ext');
     const extChgEl = row.querySelector('.wl-ext-chg');
@@ -804,7 +983,7 @@ export class QuoteList {
         extChgEl.className = 'wl-ext-chg';
       }
     }
-    if (volEl) volEl.textContent = _fmtWlVol(q.volume);
+    if (volEl) volEl.textContent = volText;
 
     if (!document.hidden && (flash || (extFlash && extEl))) {
       const now = performance.now();
@@ -835,13 +1014,15 @@ export class QuoteList {
   if (!wl) return;
 
   if (!localStorage.getItem(_WL_WIDTH_VER_KEY)) {
-    localStorage.setItem(_WL_WIDTH_KEY, String(WL_LIMITS.defaultWidth));
+    const prefs0 = _loadWlPrefs();
+    const defW = prefs0.density === 'card' ? _TV_DEFAULT_WIDTH : WL_LIMITS.defaultWidth;
+    localStorage.setItem(_WL_WIDTH_KEY, String(defW));
     localStorage.setItem(_WL_WIDTH_VER_KEY, '1');
   }
   const saved = Number(localStorage.getItem(_WL_WIDTH_KEY));
   const initialW = Number.isFinite(saved) && saved >= WL_LIMITS.min && saved <= WL_LIMITS.max
     ? Math.round(saved)
-    : WL_LIMITS.defaultWidth;
+    : _TV_DEFAULT_WIDTH;
   _lastOpenWidth = initialW;
   document.documentElement.style.setProperty('--wl-w', `${initialW}px`);
   _applyWlLayout(initialW);

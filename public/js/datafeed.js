@@ -651,6 +651,10 @@ class YahooFeed {
 
   async loadInitial() {
     this.server = (await dataMode()) === 'server';
+    if (!this.server) {
+      // Re-probe /api/health once before ever falling back to Twelve Data (recovers from cold starts or server restarts).
+      this.server = (await dataMode({ force: true })) === 'server';
+    }
     // Twelve Data history (static site) is regular-session only, so extended-hours candles
     // wouldn't connect to it: show those trades as the price line instead.
     if (!this.server) this.ext = false;
@@ -1096,17 +1100,36 @@ export class QuoteStream {
     if (yahoo.length) this.startYahoo(yahoo, gen);
   }
 
-  emit(full, price, open) {
-    this.onQuote(full, { price, change: open ? ((price - open) / open) * 100 : null });
+  emit(full, price, open, volume = null) {
+    const payload = {
+      price,
+      change: open ? ((price - open) / open) * 100 : null,
+      changeAbs: Number.isFinite(price) && Number.isFinite(open) && open !== 0 ? (price - open) : null,
+    };
+    if (Number.isFinite(volume) && volume > 0) payload.volume = volume;
+    this.onQuote(full, payload);
   }
 
   startMoomoo(tickers, gen) {
     const prevByTicker = new Map();
     const lastByTicker = new Map();
+    const volByTicker = new Map();
+    const extByTicker = new Map();
+    const liveExtAt = new Map(); // tickers that have received a live Pre/Post/Overnight tick
     const byShort = new Map();
-    for (const t of tickers) byShort.set(t.replace(/^US\./i, '').toUpperCase(), t);
+    const toYahooSym = (t) => {
+      const up = String(t || '').trim().toUpperCase();
+      if (up.startsWith('US.')) return up.slice(3);
+      if (up.startsWith('HK.')) return `${up.slice(3).replace(/^0(?=\d{4})/, '')}.HK`;
+      return up;
+    };
+    const sessLabelOf = (m) => (m === PRE_MARKET ? 'pre' : m === OVERNIGHT ? 'overnight' : 'post');
+    for (const t of tickers) {
+      byShort.set(toYahooSym(t), t);
+      byShort.set(t.replace(/^US\./i, '').toUpperCase(), t);
+    }
 
-    // 1. Staggered 1D snapshot fetches (prevClose for Chg% + initial Last)
+    // 1. Staggered 1D snapshot fetches (prevClose for Chg% + initial Last + Volume)
     tickers.forEach((t, idx) => {
       const timer = setTimeout(() => {
         if (gen !== this.gen) return;
@@ -1117,19 +1140,21 @@ export class QuoteStream {
             const bars = d.bars || [];
             const last = lastByTicker.get(t) ?? d.meta?.price ?? bars.at(-1)?.close;
             const prev = bars.length >= 2 ? bars.at(-2).close : bars.at(-1)?.open;
+            const barVol = Number(bars.at(-1)?.volume);
             if (prev) prevByTicker.set(t, +prev);
-            if (last != null) { lastByTicker.set(t, +last); this.emit('MOOMOO:' + t, +last, prev ? +prev : null); }
+            if (Number.isFinite(barVol) && barVol > 0) volByTicker.set(t, barVol);
+            if (last != null) {
+              lastByTicker.set(t, +last);
+              this.emit('MOOMOO:' + t, +last, prev ? +prev : null, volByTicker.get(t) ?? null);
+            }
           })
           .catch(() => {});
       }, idx * 150);
       this.timers.push(timer);
     });
 
-    // 1b. Enrich Moomoo rows with live Ext/Ext% (outside RTH) + Volume
-    const cleanSyms = tickers.map((t) => t.replace(/^US\./i, '').toUpperCase());
-    const volByTicker = new Map();
-    const extByTicker = new Map();
-    const liveExtAt = new Map(); // tickers that have received a live Pre/Post/Overnight tick
+    // 1b. Enrich Moomoo rows with live Ext/Ext% (outside RTH) + Volume + Company Name
+    const cleanSyms = [...new Set(tickers.map(toYahooSym))];
     const pollMoomooExt = () => fetch(apiUrl(`api/yahoo/quotes?symbols=${encodeURIComponent(cleanSyms.join(','))}`))
       .then((r) => (r.ok ? r.json() : []))
       .then((rows) => {
@@ -1137,13 +1162,14 @@ export class QuoteStream {
         for (const q of rows) {
           const t = byShort.get(String(q.symbol || '').toUpperCase());
           if (!t) continue;
-          if (Number.isFinite(q.volume)) volByTicker.set(t, q.volume);
-          if (_isUsRthNow()) {
+          const isUs = !/^(HK|SH|SZ|SG|JP|AU|CA)\./i.test(t);
+          if (Number.isFinite(q.volume) && q.volume > 0) volByTicker.set(t, q.volume);
+          if (!isUs || _isUsRthNow()) {
             extByTicker.delete(t);
             liveExtAt.delete(t);
           } else if (Number.isFinite(q.extPrice) && !liveExtAt.has(t)) {
             // Yahoo's chart stops at 20:00 ET, so it only fills Ext until a live tick (incl. overnight) arrives.
-            extByTicker.set(t, { p: q.extPrice, c: q.extChange ?? null });
+            extByTicker.set(t, { p: q.extPrice, c: q.extChange ?? null, s: q.extSession ?? null });
           }
           const ext = extByTicker.get(t);
           const rth = lastByTicker.get(t) ?? q.price;
@@ -1154,9 +1180,13 @@ export class QuoteStream {
             this.onQuote('MOOMOO:' + t, {
               price: rth,
               change: prev ? ((rth - prev) / prev) * 100 : q.change ?? null,
+              changeAbs: prev ? (rth - prev) : q.changeAbs ?? null,
               extPrice: ext?.p ?? null,
               extChange: ext?.c ?? null,
-              volume: q.volume ?? null,
+              extChangeAbs: Number.isFinite(ext?.p) && Number.isFinite(rth) ? (ext.p - rth) : (q.extChangeAbs ?? null),
+              extSession: ext?.s ?? q.extSession ?? null,
+              name: q.name || undefined,
+              volume: volByTicker.get(t) ?? q.volume ?? null,
               precision: q.precision ?? 2,
             });
           }
@@ -1177,13 +1207,18 @@ export class QuoteStream {
         if (!Number.isFinite(rth) || rth <= 0) return;
         const prev = prevByTicker.get(t) || null;
         const extChg = ((tick.p - rth) / rth) * 100;
-        extByTicker.set(t, { p: tick.p, c: extChg });
+        const extSess = sessLabelOf(tick.m);
+        if (Number.isFinite(tick.v) && tick.v > 0) volByTicker.set(t, tick.v);
+        extByTicker.set(t, { p: tick.p, c: extChg, s: extSess });
         liveExtAt.set(t, Date.now());
         this.onQuote('MOOMOO:' + t, {
           price: rth,
           change: prev ? ((rth - prev) / prev) * 100 : null,
+          changeAbs: prev ? (rth - prev) : null,
           extPrice: tick.p,
           extChange: extChg,
+          extChangeAbs: tick.p - rth,
+          extSession: extSess,
           volume: volByTicker.get(t) ?? null,
           precision: 2,
         });
@@ -1197,25 +1232,37 @@ export class QuoteStream {
       try {
         const tick = JSON.parse(ev.data);
         if (!tick || tick.p == null) return;
-        if (tick.m === REGULAR_SESSION && !_isUsRthNow()) return; // late regular print must not become Ext
         const raw = String(tick.s || '').toUpperCase();
-        const t = tickers.find((x) => x.toUpperCase() === raw) || byShort.get(raw.replace(/^US\./, ''));
-        if (t) {
-          const p = +tick.p;
-          if (_isUsRthNow()) {
-            lastByTicker.set(t, p);
-            this.emit('MOOMOO:' + t, p, prevByTicker.get(t) || null);
-          } else {
-            const rthClose = lastByTicker.get(t);
-            const prev = prevByTicker.get(t) || null;
-            if (Number.isFinite(rthClose) && rthClose > 0) {
-              const rthChg = prev ? ((rthClose - prev) / prev) * 100 : null;
-              if (Math.abs(p - rthClose) > 1e-6) {
-                const extChg = ((p - rthClose) / rthClose) * 100;
-                extByTicker.set(t, { p, c: extChg });
-                liveExtAt.set(t, Date.now());
-                this.onQuote('MOOMOO:' + t, { price: rthClose, change: rthChg, extPrice: p, extChange: extChg, volume: volByTicker.get(t) ?? null, precision: 2 });
-              }
+        const t = tickers.find((x) => x.toUpperCase() === raw) || byShort.get(toYahooSym(raw)) || byShort.get(raw.replace(/^US\./, ''));
+        if (!t) return;
+        const isUs = !/^(HK|SH|SZ|SG|JP|AU|CA)\./i.test(t);
+        if (isUs && tick.m === REGULAR_SESSION && !_isUsRthNow()) return; // late regular print must not become Ext
+        const p = +tick.p;
+        if (Number.isFinite(tick.v) && tick.v > 0) volByTicker.set(t, tick.v);
+        if (!isUs || _isUsRthNow()) {
+          lastByTicker.set(t, p);
+          this.emit('MOOMOO:' + t, p, prevByTicker.get(t) || null, volByTicker.get(t) ?? null);
+        } else {
+          const rthClose = lastByTicker.get(t);
+          const prev = prevByTicker.get(t) || null;
+          if (Number.isFinite(rthClose) && rthClose > 0) {
+            const rthChg = prev ? ((rthClose - prev) / prev) * 100 : null;
+            if (Math.abs(p - rthClose) > 1e-6) {
+              const extChg = ((p - rthClose) / rthClose) * 100;
+              const extSess = sessLabelOf(tick.m);
+              extByTicker.set(t, { p, c: extChg, s: extSess });
+              liveExtAt.set(t, Date.now());
+              this.onQuote('MOOMOO:' + t, {
+                price: rthClose,
+                change: rthChg,
+                changeAbs: prev ? (rthClose - prev) : null,
+                extPrice: p,
+                extChange: extChg,
+                extChangeAbs: p - rthClose,
+                extSession: extSess,
+                volume: volByTicker.get(t) ?? null,
+                precision: 2,
+              });
             }
           }
         }
@@ -1231,7 +1278,7 @@ export class QuoteStream {
       : Promise.all(tickers.map((t) => binanceGet(src, `${cfg.ticker24}?symbol=${t}`).catch(() => null)));
     snapshot.then((rows) => {
       if (gen !== this.gen) return;
-      for (const r of rows || []) if (r) this.emit(`${src}:${r.symbol}`, +r.lastPrice, +r.openPrice);
+      for (const r of rows || []) if (r) this.emit(`${src}:${r.symbol}`, +r.lastPrice, +r.openPrice, +r.quoteVolume || +r.volume || null);
     }).catch(() => {});
     const open = (host) => {
       if (gen !== this.gen) return;
@@ -1240,7 +1287,7 @@ export class QuoteStream {
       this.sockets.push(ws);
       ws.onmessage = (ev) => {
         const d = JSON.parse(ev.data).data;
-        if (d) this.emit(`${src}:${d.s}`, +d.c, +d.o);
+        if (d) this.emit(`${src}:${d.s}`, +d.c, +d.o, +d.q || +d.v || null);
       };
       ws.onclose = () => { if (gen === this.gen) this.timers.push(setTimeout(() => open((host + 1) % cfg.ws.length), 3000)); };
       ws.onerror = () => ws.close();
@@ -1251,7 +1298,7 @@ export class QuoteStream {
   startCoinbase(tickers, gen) {
     for (const t of tickers) {
       getJson(`${COINBASE_REST}/products/${t}/stats`).then((s) => {
-        if (gen === this.gen) this.emit(`COINBASE:${t}`, +s.last, +s.open);
+        if (gen === this.gen) this.emit(`COINBASE:${t}`, +s.last, +s.open, +s.volume || null);
       }).catch(() => {});
     }
     const open = () => {
@@ -1261,7 +1308,7 @@ export class QuoteStream {
       ws.onopen = () => ws.send(JSON.stringify({ type: 'subscribe', product_ids: tickers, channels: ['ticker'] }));
       ws.onmessage = (ev) => {
         const m = JSON.parse(ev.data);
-        if (m.type === 'ticker') this.emit(`COINBASE:${m.product_id}`, +m.price, +m.open_24h);
+        if (m.type === 'ticker') this.emit(`COINBASE:${m.product_id}`, +m.price, +m.open_24h, +m.volume_24h || null);
       };
       ws.onclose = () => { if (gen === this.gen) this.timers.push(setTimeout(open, 3000)); };
       ws.onerror = () => ws.close();
@@ -1284,6 +1331,8 @@ export class QuoteStream {
         const isExt = t.m != null && t.m !== REGULAR_SESSION;
         if (isExt) {
           base.extPrice = t.p;
+          base.extSession = t.m === 0 ? 'pre' : 'post';
+          base.extChangeAbs = Number.isFinite(base.rthPrice) ? (t.p - base.rthPrice) : null;
           base.extChange = Number.isFinite(base.rthPrice) && base.rthPrice > 0
             ? ((t.p - base.rthPrice) / base.rthPrice) * 100 : null;
           this.yahooBase.set(ticker, base);
@@ -1291,8 +1340,12 @@ export class QuoteStream {
             this.onQuote(`YAHOO:${ticker}`, {
               price: base.rthPrice,
               change: base.rthChange ?? null,
+              changeAbs: base.rthChangeAbs ?? null,
               extPrice: base.extPrice,
               extChange: base.extChange,
+              extChangeAbs: base.extChangeAbs,
+              extSession: base.extSession,
+              name: base.name,
               volume: base.volume ?? null,
               precision: base.precision,
             });
@@ -1303,13 +1356,19 @@ export class QuoteStream {
         base.rthPrice = t.p;
         const change = base.prevClose ? ((t.p - base.prevClose) / base.prevClose) * 100
           : Number.isFinite(t.cp) ? t.cp : null;
+        const changeAbs = Number.isFinite(base.prevClose) ? (t.p - base.prevClose) : null;
         base.rthChange = change;
+        base.rthChangeAbs = changeAbs;
         this.yahooBase.set(ticker, base);
         this.onQuote(`YAHOO:${ticker}`, {
           price: t.p,
           change,
+          changeAbs,
           extPrice: base.extPrice ?? null,
           extChange: base.extChange ?? null,
+          extChangeAbs: base.extChangeAbs ?? null,
+          extSession: base.extSession ?? null,
+          name: base.name,
           volume: base.volume ?? null,
           precision: base.precision,
         });
@@ -1322,23 +1381,32 @@ export class QuoteStream {
           prevClose: r.prevClose,
           rthPrice: r.price,
           rthChange: r.change,
+          rthChangeAbs: r.changeAbs ?? (Number.isFinite(r.price) && Number.isFinite(r.prevClose) ? r.price - r.prevClose : null),
+          name: r.name || base.name,
           volume: r.volume ?? base.volume ?? null,
           precision: r.precision ?? base.precision,
         });
         if (r.extPrice != null && base.extPrice == null) {
           base.extPrice = r.extPrice;
           base.extChange = r.extChange ?? null;
+          base.extChangeAbs = r.extChangeAbs ?? (Number.isFinite(r.price) ? r.extPrice - r.price : null);
+          base.extSession = r.extSession ?? null;
+        } else if (r.extSession && !base.extSession) {
+          base.extSession = r.extSession;
         }
         this.yahooBase.set(r.symbol, base);
         if (!base.lastTickAt || Date.now() - base.lastTickAt > 60000) {
           this.onQuote(`YAHOO:${r.symbol}`, {
             price: base.rthPrice,
             change: base.rthChange,
+            changeAbs: base.rthChangeAbs ?? null,
             extPrice: base.extPrice ?? r.extPrice ?? null,
             extChange: base.extChange ?? r.extChange ?? null,
+            extChangeAbs: base.extChangeAbs ?? r.extChangeAbs ?? null,
+            extSession: base.extSession ?? r.extSession ?? null,
             volume: base.volume ?? null,
             precision: base.precision,
-            name: r.name,
+            name: base.name,
           });
         }
       }

@@ -42,10 +42,11 @@ function fmtTime(ts, daily) {
 }
 
 export class StrategyTester {
-  constructor({ getView, toast, browseStrategies, alpacaKey }) {
+  constructor({ getView, toast, browseStrategies, openYamlEditor, alpacaKey }) {
     this.getView = getView;
     this.toast = toast;
     this.browseStrategies = browseStrategies;
+    this.openYamlEditor = openYamlEditor;
     this.alpacaKey = alpacaKey; // opens Settings at the Alpaca key
     this.el = $('#tester');
     this.select = $('#st-select');
@@ -67,6 +68,7 @@ export class StrategyTester {
     this.buildRangeBar();
     $('#st-close').addEventListener('click', () => this.close());
     $('#st-add').addEventListener('click', () => this.browseStrategies?.());
+    $('#st-import')?.addEventListener('click', () => this.openYamlEditor?.());
     this.content.addEventListener('click', (e) => this.onClick(e));
     this.content.addEventListener('submit', (e) => { e.preventDefault(); this.applyProps(); });
     this.content.addEventListener('keydown', (e) => e.stopPropagation());

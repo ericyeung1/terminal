@@ -5,6 +5,7 @@ import { TA } from './indicators.js';
 import { runBacktest } from './backtest.js';
 import { LIMITS, normalizeColorInput, markerSize } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
+import { detectScriptFormat, runDeclarativeSpec } from './strategy-spec.js';
 
 // Scripts can be shared publicly, so take away everything that reaches the network, the app's
 // storage or the page before any script runs. (`(() => {}).constructor('return this')()` gets around
@@ -273,21 +274,35 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     },
   };
 
-  const names = [...Object.keys(api), ...BLOCKED];
-  let fn;
-  try {
-    fn = compile(names, code);
-  } catch (e) {
-    return { ok: false, error: `${e.name}: ${e.message}`, line: null, logs };
-  }
-  try {
-    fn(...Object.values(api), ...BLOCKED.map(() => undefined));
-    if (strat.declared) {
-      const report = runBacktest(bars, strat, { ...strat.props, ...(ctx.strategy || {}) }, strat.onBar, ctx.tfSec || 86400);
-      out.strategy = report;
+  const format = detectScriptFormat(code);
+  if (format === 'yaml' || format === 'json') {
+    try {
+      runDeclarativeSpec(code, api);
+      if (strat.declared) {
+        const report = runBacktest(bars, strat, { ...strat.props, ...(ctx.strategy || {}) }, strat.onBar, ctx.tfSec || 86400);
+        out.strategy = report;
+      }
+    } catch (e) {
+      const line = Number.isInteger(e?.line) && e.line > 0 ? e.line : null;
+      return { ok: false, error: `${e?.name === 'SpecError' ? '' : `${e?.name || 'Error'}: `}${e?.message || e}`, line, logs };
     }
-  } catch (e) {
-    return { ok: false, error: `${e.name || 'Error'}: ${e.message}`, line: errorLine(e, names), logs };
+  } else {
+    const names = [...Object.keys(api), ...BLOCKED];
+    let fn;
+    try {
+      fn = compile(names, code);
+    } catch (e) {
+      return { ok: false, error: `${e.name}: ${e.message}`, line: null, logs };
+    }
+    try {
+      fn(...Object.values(api), ...BLOCKED.map(() => undefined));
+      if (strat.declared) {
+        const report = runBacktest(bars, strat, { ...strat.props, ...(ctx.strategy || {}) }, strat.onBar, ctx.tfSec || 86400);
+        out.strategy = report;
+      }
+    } catch (e) {
+      return { ok: false, error: `${e.name || 'Error'}: ${e.message}`, line: errorLine(e, names), logs };
+    }
   }
   // A backtest over a date range shows only its report: a value per bar for each plot would be a lot
   // of memory over a million bars, for lines nobody sees.

@@ -18,8 +18,15 @@ const ROOTS = {
 
 /** The symbol whose options to show: an option contract's chart → its underlying ("YAHOO:SPY261204C00690000" → "YAHOO:SPY", "YAHOO:SPXW…" → "YAHOO:^SPX"). */
 export function optionsUnderlying(full) {
-  const m = CONTRACT.exec(full || '');
-  return m ? `YAHOO:${ROOTS[m[1]] || m[1]}` : full || '';
+  const s = String(full || '');
+  if (/^MOOMOO:/i.test(s)) {
+    const raw = s.slice(7).trim().toUpperCase();
+    if (raw.startsWith('US.')) return `YAHOO:${raw.slice(3)}`;
+    if (!raw.includes('.')) return `YAHOO:${raw}`;
+    return s;
+  }
+  const m = CONTRACT.exec(s);
+  return m ? `YAHOO:${ROOTS[m[1]] || m[1]}` : s;
 }
 
 /** Whole days until an expiry (at: unix seconds), 0 on its last day. */
@@ -260,7 +267,7 @@ export class OptionsPanel {
   underlyingOf(full) {
     if (!full) return '';
     if (this.picked.has(full)) return this.picked.get(full);
-    const ticker = full.replace(/^YAHOO:/, '');
+    const ticker = full.replace(/^(YAHOO|MOOMOO):(?:US\.)?/i, '');
     if (this.symbol && ticker !== full && this.data?.rows?.some((r) => r.call?.symbol === ticker || r.put?.symbol === ticker)) return this.symbol;
     return optionsUnderlying(full);
   }

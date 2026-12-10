@@ -65,22 +65,32 @@ export function createYahooQuotes({ yahooGet }) {
           const m = r.meta || {};
           const price = m.regularMarketPrice;
           const prev = m.chartPreviousClose ?? m.previousClose ?? null;
+          const changeAbs = (Number.isFinite(price) && Number.isFinite(prev)) ? (price - prev) : null;
           const change = (Number.isFinite(price) && prev) ? ((price - prev) / prev) * 100 : null;
           const ts = r.timestamp || [];
           const closes = r.indicators?.quote?.[0]?.close || [];
           const rthStart = m.currentTradingPeriod?.regular?.start || 0;
           const rthEnd = m.currentTradingPeriod?.regular?.end || 0;
-          let extPrice = null, extChange = null;
-          for (let i = ts.length - 1; i >= 0; i--) {
-            const c = closes[i];
-            if (!Number.isFinite(c)) continue;
-            const t = ts[i];
-            if ((rthEnd && t >= rthEnd) || (rthStart && t < rthStart)) {
-              extPrice = c;
-              if (Number.isFinite(price) && price > 0) extChange = ((extPrice - price) / price) * 100;
+          const isEquityLike = !/^[\^]|[=](X|F)$/i.test(String(m.symbol || sym));
+          let extPrice = null, extChange = null, extChangeAbs = null, extSession = null;
+          if (isEquityLike) {
+            for (let i = ts.length - 1; i >= 0; i--) {
+              const c = closes[i];
+              if (!Number.isFinite(c)) continue;
+              const t = ts[i];
+              if ((rthEnd && t >= rthEnd) || (rthStart && t < rthStart)) {
+                if (Number.isFinite(price) && Math.abs(c - price) >= 1e-6) {
+                  extPrice = c;
+                  extSession = (rthEnd && t >= rthEnd) ? 'post' : 'pre';
+                  if (price > 0) {
+                    extChangeAbs = extPrice - price;
+                    extChange = (extChangeAbs / price) * 100;
+                  }
+                }
+                break;
+              }
               break;
             }
-            break;
           }
           const q = {
             symbol: m.symbol || sym,
@@ -88,8 +98,11 @@ export function createYahooQuotes({ yahooGet }) {
             price,
             prevClose: prev,
             change,
+            changeAbs,
             extPrice,
             extChange,
+            extChangeAbs,
+            extSession,
             volume: Number.isFinite(m.regularMarketVolume) ? m.regularMarketVolume : null,
             precision: Number.isInteger(m.priceHint) ? m.priceHint : 2,
             exchange: m.fullExchangeName || m.exchangeName || '',

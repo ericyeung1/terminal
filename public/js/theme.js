@@ -5,17 +5,33 @@ import { store, withAlpha } from './util.js';
 import { setChartPalette } from './chart-view.js';
 import { setTrendColors } from './indicators.js';
 import { t } from './i18n.js';
+import { cleanUiStyle, DEFAULT_UI_STYLE, UI_STYLE_KEY } from './ui-style.js';
 
 export const PRESETS = {
-  crimson: {
-    name: t('theme.preset.crimson'),
+  obsidian: {
+    name: 'Obsidian',
     dark: {
-      accent: '#2962FF', bg: '#0F0F11', panel: '#17171A', border: '#26262B', text: '#E4E1E1', muted: '#9A969B',
-      chartBg: '#0F0F11', grid: '#1B1B1F', scaleText: '#A8A4A6', crosshair: '#77737A', up: '#2EBD85', down: '#F6465D',
+      accent: '#2563EB', bg: '#0B0F17', chrome: '#0E1422', panel: '#111827', border: '#1E293B',
+      text: '#E2E8F0', muted: '#94A3B8',
+      chartBg: '#0B0F17', grid: '#141C2B', scaleText: '#94A3B8', crosshair: '#64748B',
+      up: '#10B981', down: '#EF4444', warn: '#F59E0B',
     },
     light: {
-      accent: '#2563EB', bg: '#FCFBFB', panel: '#FFFFFF', border: '#E8E4E4', text: '#1C1A1B', muted: '#6E6870',
-      chartBg: '#FFFFFF', grid: '#F1EEEE', scaleText: '#1C1A1B', crosshair: '#9A949A', up: '#1E9E6A', down: '#E0384C',
+      accent: '#2563EB', bg: '#F8FAFC', chrome: '#F1F5F9', panel: '#FFFFFF', border: '#E2E8F0',
+      text: '#0F172A', muted: '#64748B',
+      chartBg: '#FFFFFF', grid: '#F1F5F9', scaleText: '#334155', crosshair: '#94A3B8',
+      up: '#059669', down: '#DC2626', warn: '#D97706',
+    },
+  },
+  crimson: {
+    name: `Classic (${t('theme.preset.crimson')})`,
+    dark: {
+      accent: '#2962FF', bg: '#0F0F11', chrome: '#0F0F11', panel: '#17171A', border: '#26262B', text: '#E4E1E1', muted: '#9A969B',
+      chartBg: '#0F0F11', grid: '#1B1B1F', scaleText: '#A8A4A6', crosshair: '#77737A', up: '#2EBD85', down: '#F6465D', warn: '#F59E0B',
+    },
+    light: {
+      accent: '#2563EB', bg: '#FCFBFB', chrome: '#FCFBFB', panel: '#FFFFFF', border: '#E8E4E4', text: '#1C1A1B', muted: '#6E6870',
+      chartBg: '#FFFFFF', grid: '#F1EEEE', scaleText: '#1C1A1B', crosshair: '#9A949A', up: '#1E9E6A', down: '#E0384C', warn: '#D97706',
     },
   },
   ember: {
@@ -74,7 +90,7 @@ export const PRESETS = {
     },
   },
 };
-export const DEFAULT_PRESET = 'crimson';
+export const DEFAULT_PRESET = 'obsidian';
 
 /** Every color the user can pick, in the order the Appearance dialog shows them. */
 export const FIELDS = [
@@ -110,6 +126,7 @@ const luminance = (hex) => {
 
 // --- state --------------------------------------------------------------------------------
 let state = load();
+let activeUiStyle = cleanUiStyle(store.get(UI_STYLE_KEY, DEFAULT_UI_STYLE));
 function load() {
   const s = store.get('appearance', null);
   return {
@@ -121,6 +138,7 @@ const save = () => store.set('appearance', state);
 
 export const currentMode = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 export const presetId = () => state.preset;
+export const uiStyle = () => activeUiStyle;
 export const isCustomized = (mode = currentMode()) => Object.keys(state.custom[mode]).length > 0;
 
 /** The resolved colors for a mode: preset, then the user's picks, then derived defaults. */
@@ -136,6 +154,7 @@ function cssVars(p, mode) {
   const dark = mode === 'dark';
   return {
     '--bg': p.bg,
+    '--chrome': p.chrome || p.bg,
     '--chart-bg': p.chartBg, // the legend's halo (style.css) must match the chart, not the page (issue #10)
     '--panel': p.panel,
     '--panel-2': mix(p.panel, p.text, dark ? 0.07 : 0.05),
@@ -151,6 +170,7 @@ function cssVars(p, mode) {
     '--on-accent': luminance(p.accent) > 0.3 ? '#141414' : '#FFFFFF',
     '--up': dark ? p.up : mix(p.up, '#000000', 0.1),
     '--down': dark ? p.down : mix(p.down, '#000000', 0.08),
+    '--warn': p.warn || (dark ? '#F59E0B' : '#D97706'),
   };
 }
 
@@ -160,10 +180,11 @@ export function applyAppearance({ immediate = true } = {}) {
   const mode = currentMode();
   const p = palette(mode);
   const vars = cssVars(p, mode);
+  document.documentElement.dataset.uiStyle = activeUiStyle;
   const root = document.documentElement.style;
   document.documentElement.dataset.preset = state.preset; // lets a preset ship extra styles (css/theme-obsidian.css)
   for (const [k, v] of Object.entries(vars)) root.setProperty(k, v);
-  store.set('paint', { mode, vars }); // lets index.html paint the right colors before the app loads
+  store.set('paint', { mode, uiStyle: activeUiStyle, vars }); // lets index.html paint the right colors before the app loads
   const charts = () => {
     setTrendColors(p.up, p.down);
     setChartPalette(mode, {
@@ -184,6 +205,22 @@ export function setPreset(id) {
   if (!PRESETS[id]) return;
   state = { preset: id, custom: { dark: {}, light: {} } };
   save();
+  applyAppearance();
+}
+
+export function setUiStyle(style, { syncPreset = true, persist = true } = {}) {
+  const next = cleanUiStyle(style);
+  activeUiStyle = next;
+  if (persist) store.set(UI_STYLE_KEY, next);
+  if (syncPreset) {
+    if (next === 'classic' && state.preset === 'obsidian') {
+      state = { preset: 'crimson', custom: { dark: {}, light: {} } };
+      if (persist) save();
+    } else if (next === 'obsidian' && state.preset === 'crimson') {
+      state = { preset: 'obsidian', custom: { dark: {}, light: {} } };
+      if (persist) save();
+    }
+  }
   applyAppearance();
 }
 

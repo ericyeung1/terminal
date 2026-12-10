@@ -3,6 +3,7 @@
 import { uid } from './util.js';
 import { sanitizeResult } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
+import { isStrategyCode } from './strategy-spec.js';
 import { t } from './i18n.js';
 import { looksLikeSpec, compileSpec } from './spec-compiler.js';
 
@@ -653,4 +654,164 @@ if (showMarkers) {
 }
 `,
   },
-].map((tpl) => ({ ...tpl, name: /^\s*strategy\(/m.test(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));
+  {
+    label: 'EMA Cross (YAML)',
+    code: `# Declarative YAML Backtest Strategy — edit parameters, indicators, and rules directly.
+name: EMA Cross (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  fastLength:
+    title: Fast EMA
+    default: 12
+    min: 1
+  slowLength:
+    title: Slow EMA
+    default: 26
+    min: 2
+  stopLoss:
+    title: Stop loss %
+    default: 3
+    min: 0
+    step: 0.5
+  takeProfit:
+    title: Take profit %
+    default: 6
+    min: 0
+    step: 0.5
+
+indicators:
+  fast:
+    fn: ema
+    source: close
+    length: $fastLength
+  slow:
+    fn: ema
+    source: close
+    length: $slowLength
+
+plots:
+  - series: fast
+    title: Fast EMA
+    color: "#00BCD4"
+  - series: slow
+    title: Slow EMA
+    color: "#FF9800"
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(fast, slow)
+  - id: Short
+    side: short
+    when: crossunder(fast, slow)
+
+exits:
+  - stopLoss: $stopLoss
+    takeProfit: $takeProfit
+`,
+  },
+  {
+    label: 'RSI Mean Reversion (JSON)',
+    code: `{
+  "name": "RSI Mean Reversion (JSON)",
+  "overlay": false,
+  "strategy": {
+    "capital": 10000,
+    "size": { "percent": 100 },
+    "commission": 0.1,
+    "fillOn": "open"
+  },
+  "inputs": {
+    "length": { "title": "RSI length", "default": 14, "min": 2 },
+    "oversold": { "title": "Buy when RSI crosses above", "default": 30 },
+    "exitLevel": { "title": "Sell when RSI reaches", "default": 60 },
+    "stopLoss": { "title": "Stop loss %", "default": 8, "min": 0, "step": 0.5 }
+  },
+  "indicators": {
+    "r": { "fn": "rsi", "source": "close", "length": "$length" }
+  },
+  "plots": [
+    { "series": "r", "title": "RSI", "color": "#7E57C2" }
+  ],
+  "hlines": [
+    { "price": "$oversold", "color": "#34B886" },
+    { "price": "$exitLevel", "color": "#EC5246" }
+  ],
+  "entries": [
+    { "id": "Buy", "side": "long", "when": "crossover(r, oversold)" }
+  ],
+  "closes": [
+    { "id": "Buy", "when": "r >= exitLevel" }
+  ],
+  "exits": [
+    { "stopLoss": "$stopLoss" }
+  ]
+}
+`,
+  },
+  {
+    label: 'MACD + Trend Filter (YAML)',
+    code: `# Multi-output MACD with 200 EMA trend filter in YAML format.
+name: MACD + Trend Filter (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+
+inputs:
+  trendLen: { title: Trend EMA, default: 200, min: 2 }
+  fastLen: { title: MACD fast, default: 12, min: 1 }
+  slowLen: { title: MACD slow, default: 26, min: 2 }
+  signalLen: { title: MACD signal, default: 9, min: 1 }
+  stopLoss: { title: Stop loss %, default: 3, min: 0, step: 0.5 }
+  takeProfit: { title: Take profit %, default: 6, min: 0, step: 0.5 }
+
+indicators:
+  trend:
+    fn: ema
+    source: close
+    length: $trendLen
+  m:
+    fn: macd
+    source: close
+    fast: $fastLen
+    slow: $slowLen
+    signal: $signalLen
+
+plots:
+  - series: trend
+    title: Trend EMA
+    color: "#FF9800"
+    width: 2
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(m.macd, m.signal) and close > trend
+  - id: Short
+    side: short
+    when: crossunder(m.macd, m.signal) and close < trend
+
+closes:
+  - id: Long
+    when: crossunder(m.macd, m.signal)
+  - id: Short
+    when: crossover(m.macd, m.signal)
+
+exits:
+  - stopLoss: $stopLoss
+    takeProfit: $takeProfit
+`,
+  },
+].map((tpl) => ({ ...tpl, name: isStrategyCode(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));
