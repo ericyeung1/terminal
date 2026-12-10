@@ -45,6 +45,7 @@ import { TradingPanel } from './trading.js';
 import { MultiReplayController, barUtcBounds } from './multi-replay.js';
 import { FearGreedIndicator } from './fear-greed.js';
 import { createAiChat } from './ai-chat.js';
+import { computeChartFacts, summarizeStrategy } from './ai-context.js';
 import { mountDatePicker } from './date-picker.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
@@ -955,10 +956,22 @@ $('#settings-form').addEventListener('submit', async (e) => {
 });
 
 function syncStatus() {
-  const s = activeView?.status || 'connecting';
+  const view = activeView;
+  const s = view?.status || 'connecting';
+  let text = STATUS_TEXT[s] || s;
+  const updated = view?.lastUpdateAt;
+  if (view && !view.replay && updated && (s === 'live' || s === 'polling')) {
+    const age = Math.max(0, Math.round((Date.now() - updated) / 1000));
+    text += age < 60 ? ` · ${age}s ago` : ` · ${Math.floor(age / 60)}m ago`;
+  }
   $('#status').className = `status ${s}`;
-  $('#status-text').textContent = STATUS_TEXT[s] || s;
+  $('#status-text').textContent = text;
 }
+
+setInterval(() => {
+  const s = activeView?.status;
+  if (!document.hidden && (s === 'live' || s === 'polling')) syncStatus();
+}, 1000);
 
 function syncTitle() {
   const v = activeView;
@@ -1772,6 +1785,26 @@ aiChat = createAiChat({
       timeframe: tfById(v.state.tf)?.label || v.state.tf,
       indicators: v.state.indicators || [],
       bars: v.bars || [],
+      facts: computeChartFacts(v.bars || []),
+      strategy: (() => {
+        try {
+          const entry = v.live?.get?.(v.state.activeStrategy);
+          return entry?.report ? summarizeStrategy(entry.inst?.name || entry.name || entry.inst?.scriptId, entry.report) : null;
+        } catch { return null; }
+      })(),
+      news: (() => {
+        try {
+          if (!newsPanel.isOpen) return null;
+          const data = newsPanel.state.view === 'symbol' ? newsPanel.symbolNews : newsPanel.news;
+          const stories = (data?.stories || []).slice(0, 5).map((s) => ({
+            title: String(s.title || '').slice(0, 90),
+            source: String(s.source || '').slice(0, 24),
+            tickers: (s.tickers || []).slice(0, 4).map((x) => String(x?.symbol || x).slice(0, 12)),
+          }));
+          return stories.length ? stories : null;
+        } catch { return null; }
+      })(),
+      replayClock: Math.floor(window.__wicklineReplayClock || 0) || null,
     };
   },
 });

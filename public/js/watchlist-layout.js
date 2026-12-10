@@ -187,7 +187,7 @@ export function normalizePrefs(raw) {
   }
   return {
     mode: src.mode === 'manual' ? 'manual' : 'auto',
-    density: src.density === 'compact' ? 'compact' : 'default',
+    density: src.density === 'compact' || src.density === 'card' ? src.density : 'default',
     inlineExt: src.inlineExt !== undefined ? Boolean(src.inlineExt) : true,
     cols,
     colWidths,
@@ -212,12 +212,16 @@ export function resolveColumns(width, rawPrefs = DEFAULT_WL_PREFS) {
   } else {
     cols = { ...prefs.cols };
   }
+  // Phones (<= 640px) hide the separate Ext/Ext%/Vol columns in CSS, so Ext is shown inline
+  // under Last and Chg% instead.
+  const isPhone = typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 640px)').matches;
+  if (isPhone) cols = { ...cols, ext: false, extChg: false, vol: false };
   const showInlineExt = Boolean(
     prefs.inlineExt
     && !cols.ext
     && !cols.extChg
     && cols.last
-    && tier !== 'compact'
+    && (tier !== 'compact' || isPhone)
     && prefs.density !== 'compact',
   );
   return {

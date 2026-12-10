@@ -158,6 +158,7 @@ export function openWlColPicker(btn) {
           <div class="wl-seg" role="group" aria-label="Row density">
             <button type="button" class="wl-seg-btn${prefs.density === 'default' ? ' on' : ''}" data-density="default">Default</button>
             <button type="button" class="wl-seg-btn${prefs.density === 'compact' ? ' on' : ''}" data-density="compact">Compact</button>
+            <button type="button" class="wl-seg-btn${prefs.density === 'card' ? ' on' : ''}" data-density="card">Card</button>
           </div>
         </div>
       </div>
@@ -220,7 +221,8 @@ export function openWlColPicker(btn) {
     const densBtn = ev.target.closest('[data-density]');
     if (densBtn) {
       const prefs = _loadWlPrefs();
-      prefs.density = densBtn.dataset.density === 'compact' ? 'compact' : 'default';
+      const d = densBtn.dataset.density;
+      prefs.density = d === 'compact' || d === 'card' ? d : 'default';
       _saveWlPrefs(prefs);
       _applyWlLayout();
       renderPop();
@@ -582,6 +584,7 @@ export class QuoteList {
       return `
       <div class="wl-row${it.full === this.active ? ' active' : ''}" data-i="${idx}" data-sym="${esc(it.full)}" title="${esc(it.name || displayTicker(it.full))}"${hidden ? ' hidden' : ''}>
         ${this.opts.onMove ? '<span class="wl-grip" aria-hidden="true"></span>' : ''}
+        <span class="wl-logo" aria-hidden="true">${esc(displayTicker(it.full).charAt(0))}${/^[A-Z][A-Z0-9.-]{0,9}$/.test(displayTicker(it.full)) ? `<img class="wl-logo-img" src="/api/logo/${esc(displayTicker(it.full))}" alt="" loading="lazy" decoding="async" draggable="false">` : ''}</span>
         <span class="wl-sym"><b>${esc(displayTicker(it.full))}</b><small>${esc(it.name || sourceName(it.full))}</small></span>
         <span class="wl-price"><span class="wl-val">—</span><small class="wl-sub-ext" hidden></small></span>
         <span class="wl-chg"><span class="wl-val">—</span><small class="wl-sub-ext" hidden></small></span>
@@ -599,7 +602,24 @@ export class QuoteList {
       ? `No symbols matching "${this.filter.trim()}"`
       : (this.opts.empty || t('mk.nothingHere'));
     this.el.innerHTML = hdr + (rowsHtml || `<div class="wl-empty">${esc(emptyMsg)}</div>`);
+    const moomooState = window.__wicklineMoomooConnectionState?.();
+    const hasMoomoo = visible.some((it) => String(it.full || '').startsWith('MOOMOO:'));
+    if (hasMoomoo && moomooState?.checked && !moomooState.connected) {
+      const hint = document.createElement('div');
+      hint.className = 'wl-moomoo-hint';
+      hint.innerHTML = 'Moomoo is not connected. <button type="button" class="link-btn" data-moomoo-connect="1">Open settings</button>';
+      hint.querySelector('[data-moomoo-connect]')?.addEventListener('click', () => {
+        document.getElementById('settings-btn')?.click();
+      });
+      this.el.prepend(hint);
+    }
     this.el.scrollTop = scroll;
+    if (!this._logoErrBound) {
+      this._logoErrBound = true;
+      this.el.addEventListener('error', (ev) => {
+        if (ev.target?.classList?.contains('wl-logo-img')) ev.target.remove();
+      }, true);
+    }
     if (this._replayClock > 0) this._syncReplayBadge(this._replayClock);
     for (const [full, q] of this.quotes) this.paint(full, q, false);
     this.refreshStars();
@@ -726,7 +746,15 @@ export class QuoteList {
     const chgSub = chgWrap?.querySelector('.wl-sub-ext');
 
     const prec = q.precision ?? smartDecimals(q.price);
-    if (priceVal) priceVal.textContent = Number.isFinite(q.price) ? formatNumber(q.price, prec) : '—';
+    if (priceVal) {
+      priceVal.textContent = Number.isFinite(q.price) ? formatNumber(q.price, prec) : '—';
+      if (flash) {
+        priceVal.classList.remove('flash-up', 'flash-down');
+        void priceVal.offsetWidth;
+        priceVal.classList.add(flash === 'up' ? 'flash-up' : 'flash-down');
+        setTimeout(() => priceVal.classList.remove('flash-up', 'flash-down'), 700);
+      }
+    }
 
     if (q.change == null || !Number.isFinite(q.change)) {
       if (chgVal) chgVal.textContent = '—';

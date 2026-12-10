@@ -51,6 +51,17 @@ export const PRESETS = {
       chartBg: '#F7F9F6', grid: '#ECF0EB', scaleText: '#131A14', crosshair: '#8E988F', up: '#15803D', down: '#E11D48',
     },
   },
+  obsidian: {
+    name: 'Obsidian',
+    dark: {
+      accent: '#2563EB', bg: '#0B0F17', panel: '#111827', border: '#1E293B', text: '#E2E8F0', muted: '#94A3B8',
+      chartBg: '#0B0F17', grid: '#131B2A', scaleText: '#94A3B8', crosshair: '#475569', up: '#10B981', down: '#EF4444',
+    },
+    light: {
+      accent: '#2563EB', bg: '#F8FAFC', panel: '#FFFFFF', border: '#E2E8F0', text: '#0F172A', muted: '#64748B',
+      chartBg: '#FFFFFF', grid: '#EEF2F7', scaleText: '#0F172A', crosshair: '#94A3B8', up: '#059669', down: '#DC2626',
+    },
+  },
   ink: {
     name: t('theme.preset.ink'),
     dark: {
@@ -150,6 +161,7 @@ export function applyAppearance({ immediate = true } = {}) {
   const p = palette(mode);
   const vars = cssVars(p, mode);
   const root = document.documentElement.style;
+  document.documentElement.dataset.preset = state.preset; // lets a preset ship extra styles (css/theme-obsidian.css)
   for (const [k, v] of Object.entries(vars)) root.setProperty(k, v);
   store.set('paint', { mode, vars }); // lets index.html paint the right colors before the app loads
   const charts = () => {

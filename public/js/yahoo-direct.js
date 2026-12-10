@@ -47,6 +47,15 @@ export class YahooDirectStream {
     this.ws = null;
     this.symbols = new Set();
     this.retry = 0;
+    this.reconnectTimer = null;
+    this.handleVisibility = () => {
+      if (document.visibilityState === 'visible' && this.symbols.size && (!this.ws || this.ws.readyState !== 1)) this.connect();
+    };
+    this.handleOnline = () => {
+      if (this.symbols.size && (!this.ws || this.ws.readyState !== 1)) this.connect();
+    };
+    document.addEventListener('visibilitychange', this.handleVisibility);
+    window.addEventListener('online', this.handleOnline);
   }
 
   setSymbols(list) {
@@ -63,6 +72,7 @@ export class YahooDirectStream {
   }
 
   connect() {
+    clearTimeout(this.reconnectTimer);
     const ws = new WebSocket(STREAM_URL);
     this.ws = ws;
     ws.onopen = () => {
@@ -83,8 +93,17 @@ export class YahooDirectStream {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
-      if (this.symbols.size) setTimeout(() => { if (!this.ws && this.symbols.size) this.connect(); }, Math.min(1000 * 2 ** this.retry++, 30000));
+      if (this.symbols.size) this.reconnectTimer = setTimeout(() => { if (!this.ws && this.symbols.size) this.connect(); }, Math.min(1000 * 2 ** this.retry++, 30000));
     };
     ws.onerror = () => {};
+  }
+
+  destroy() {
+    document.removeEventListener('visibilitychange', this.handleVisibility);
+    window.removeEventListener('online', this.handleOnline);
+    clearTimeout(this.reconnectTimer);
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
   }
 }

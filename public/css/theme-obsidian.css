@@ -1,0 +1,105 @@
+/* Obsidian theme: a dark-first institutional research look. Applies only while the Obsidian preset is
+   selected (Appearance dialog); every other preset, and switching back, is untouched.
+   Colors come from the preset in js/theme.js: canvas #0B0F17, cards #111827, 1px #1E293B borders,
+   cobalt #2563EB primary, emerald / red deltas. This file adds type, shape and spacing on top. */
+
+/* Fonts: used when installed. To self-host, put PlusJakartaSans.woff2 and JetBrainsMono.woff2 in public/fonts/. */
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-display: swap;
+  font-weight: 200 800;
+  src: local('Plus Jakarta Sans'), url('../fonts/PlusJakartaSans.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-display: swap;
+  font-weight: 100 800;
+  src: local('JetBrains Mono'), url('../fonts/JetBrainsMono.woff2') format('woff2');
+}
+
+:root[data-preset="obsidian"] {
+  --ob-font: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --ob-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --mono: var(--ob-mono);
+  --ob-sidebar: #0E1422;
+  --ob-card-radius: 12px;
+  --warn: #F59E0B;
+}
+
+:root[data-preset="obsidian"] body { font-family: var(--ob-font); }
+
+/* Sidebar surfaces (watchlist, alerts, drawing tools) sit one step darker than the cards */
+:root[data-preset="obsidian"][data-theme="dark"] .watchlist,
+:root[data-preset="obsidian"][data-theme="dark"] .side-panel,
+:root[data-preset="obsidian"][data-theme="dark"] .toolbar { background: var(--ob-sidebar); }
+
+/* Minimal 56px header on wide screens */
+@media (min-width: 1024px) {
+  :root[data-preset="obsidian"] .topbar { min-height: 56px; }
+}
+
+/* Flat, single-elevation cards: 1px border, 12px radius, no shadow */
+:root[data-preset="obsidian"] .modal-card,
+:root[data-preset="obsidian"] .popover,
+:root[data-preset="obsidian"] .menu,
+:root[data-preset="obsidian"] .error-card,
+:root[data-preset="obsidian"] .nw-pop,
+:root[data-preset="obsidian"] .risk-results {
+  border: 1px solid var(--border);
+  border-radius: var(--ob-card-radius);
+  box-shadow: none;
+}
+
+/* Financial numbers, dates and tables: JetBrains Mono with tabular figures */
+:root[data-preset="obsidian"] table,
+:root[data-preset="obsidian"] .nw-time,
+:root[data-preset="obsidian"] .nw-ctime,
+:root[data-preset="obsidian"] .nw-num,
+:root[data-preset="obsidian"] .nw-count,
+:root[data-preset="obsidian"] .lg-ohlc,
+:root[data-preset="obsidian"] .lg-row,
+:root[data-preset="obsidian"] .tr-ticket input[type="number"],
+:root[data-preset="obsidian"] .risk-results b,
+:root[data-preset="obsidian"] #wl-rows .wl-row > :not(.wl-sym),
+:root[data-preset="obsidian"] #wl-rows .wl-hdr {
+  font-family: var(--ob-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hairline-divided tables */
+:root[data-preset="obsidian"] table td,
+:root[data-preset="obsidian"] table th { border-color: var(--border); }
+
+/* Metadata is plain text separated by ·, not pill badges */
+:root[data-preset="obsidian"] .nw-tk {
+  padding: 0;
+  background: none;
+  border-radius: 0;
+  font-weight: 600;
+}
+:root[data-preset="obsidian"] .nw-tk:hover { box-shadow: none; color: var(--accent-text); }
+:root[data-preset="obsidian"] .nw-meta > * + .nw-tk:first-of-type::before,
+:root[data-preset="obsidian"] .nw-tk + .nw-tk::before {
+  content: "\00b7";
+  margin-right: 8px;
+  color: var(--muted);
+  font-weight: 400;
+}
+:root[data-preset="obsidian"] .nw-flag {
+  padding: 0;
+  background: none;
+  border-radius: 0;
+  color: var(--accent-text);
+}
+:root[data-preset="obsidian"] .nw-flag.breaking { color: var(--down); }
+:root[data-preset="obsidian"] .nw-flag::after { content: " \00b7"; color: var(--muted); }
+:root[data-preset="obsidian"] .status-mode.warn { color: var(--warn); }
+
+/* Phones and tablets: nothing may scroll sideways */
+@media (max-width: 1023px) {
+  :root[data-preset="obsidian"] html,
+  :root[data-preset="obsidian"] body { max-width: 100vw; overflow-x: hidden; }
+  :root[data-preset="obsidian"] .mobile-nav-btn,
+  :root[data-preset="obsidian"] .mob-icon-btn,
+  :root[data-preset="obsidian"] .mob-sym-btn { min-height: 44px; }
+}

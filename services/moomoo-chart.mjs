@@ -1,0 +1,162 @@
+import { DAY } from './yahoo-chart.mjs';
+
+export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRaw, offsetAt }) {
+  const moomooHistCache = new Map(); // "code|ktype|ext" -> { t, bars, nextTime, pageToken, hasMore, name }
+  const MOOMOO_HIST_TTL = 10 * 60 * 1000;
+  const MOOMOO_TARGET_BARS = 5000;
+
+  function moomooParseBars(list, isDaily, tz, nowOff, volPrec = 0) {
+    const volDiv = volPrec > 0 ? 10 ** volPrec : 1;
+    return (list || []).map((k) => {
+      const t = Math.floor(Number(k.time_key) / 1000);
+      const shifted = isDaily ? Math.floor((t + offsetAt(tz, t, nowOff)) / DAY) * DAY : t + offsetAt(tz, t, nowOff);
+      return {
+        time: shifted,
+        utcTime: t,
+        open: Number(k.open_price ?? k.open),
+        high: Number(k.high_price ?? k.high),
+        low: Number(k.low_price ?? k.low),
+        close: Number(k.close_price ?? k.close),
+        volume: Number(k.volume || 0) / volDiv,
+      };
+    }).filter((b) => Number.isFinite(b.time) && Number.isFinite(b.close));
+  }
+
+  function moomooMergeBars(older, newer) {
+    const map = new Map();
+    for (const b of older) map.set(b.utcTime, b);
+    for (const b of newer) map.set(b.utcTime, b);
+    return [...map.values()].sort((a, b) => a.time - b.time);
+  }
+
+  async function moomooFetchHistoryPages({ code, ktype, ext, isDaily, tz, nowOff, startNextTime, startPageToken, targetCount, maxPages = 55 }) {
+    let collected = [];
+    let nextTime = startNextTime || 0;
+    let pageToken = startPageToken || '';
+    let hasMore = true;
+
+    for (let page = 0; page < maxPages && collected.length < targetCount && hasMore; page++) {
+      const qs = new URLSearchParams({ ktype: String(ktype), autype: '1', num: '370', extended_time: String(ext) });
+      if (pageToken) qs.set('page_token', pageToken);
+      else if (nextTime > 0) qs.set('next_time', String(nextTime));
+      else break;
+
+      let json;
+      try {
+        json = await moomooRestGetRaw(`/api/v1.0/quote/${encodeURIComponent(code)}/history-kline?${qs}`);
+      } catch (e) {
+        if (collected.length) break;
+        throw e;
+      }
+
+      const d = json.data || {};
+      const list = d.kline_list || [];
+      if (!list.length) { hasMore = false; break; }
+
+      const parsed = moomooParseBars(list, isDaily, tz, nowOff, Number(d.volume_precision || 0));
+      const prevLen = collected.length;
+      collected = moomooMergeBars(parsed, collected);
+      if (collected.length === prevLen) { hasMore = false; break; }
+
+      hasMore = json.pagination?.has_more !== false;
+      pageToken = json.pagination?.next_page_token || '';
+      const earliestMs = Number(list[0]?.time_key || 0);
+      nextTime = Number(d.next_time || (earliestMs > 0 ? earliestMs - 1000 : 0));
+      if (!pageToken && !nextTime) hasMore = false;
+    }
+
+    return { bars: collected, nextTime, pageToken, hasMore };
+  }
+
+  async function moomooChart(symbol, tf = '1D', prepost = false, live = false, targetBars = MOOMOO_TARGET_BARS) {
+    const code = symbol.includes('.') ? symbol.toUpperCase() : `US.${symbol.toUpperCase()}`;
+    const ktype = MOOMOO_KTYPE[tf] || 2;
+    const isDaily = ktype === 2 || ktype === 3 || ktype === 4;
+    const ext = prepost && !isDaily ? 1 : 0;
+    const tz = code.startsWith('HK.') ? 'Asia/Hong_Kong' : 'America/New_York';
+    const nowOff = offsetAt(tz, Math.floor(Date.now() / 1000), code.startsWith('HK.') ? 28800 : -18000);
+
+    const curData = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=${ext}`);
+    const curList = curData.kline_list || [];
+    let bars = moomooParseBars(curList, isDaily, tz, nowOff, Number(curData.volume_precision || 0));
+    const name = curList[0]?.name || code;
+
+    if (ext === 1 && code.startsWith('US.')) {
+      try {
+        const ovData = await moomooRestGet(`/api/v1.0/quote/${encodeURIComponent(code)}/cur-kline?num=370&ktype=${ktype}&autype=1&extended_time=2`);
+        const ovBars = moomooParseBars(ovData.kline_list || [], isDaily, tz, nowOff, Number(ovData.volume_precision || 0));
+        if (ovBars.length) bars = moomooMergeBars(ovBars, bars);
+      } catch (err) {
+        console.warn('[Moomoo] overnight cur-kline failed:', code, err?.message || err);
+      }
+    }
+
+    if (!live && bars.length > 0 && bars.length < targetBars) {
+      const cacheKey = `${code}|${ktype}|${ext}`;
+      const cached = moomooHistCache.get(cacheKey);
+      if (cached && Date.now() - cached.t < MOOMOO_HIST_TTL && (cached.bars.length >= targetBars || !cached.hasMore)) {
+        bars = moomooMergeBars(cached.bars, bars);
+      } else {
+        let base = cached && Date.now() - cached.t < MOOMOO_HIST_TTL ? moomooMergeBars(cached.bars, bars) : bars;
+        const need = targetBars - base.length;
+        if (need > 0 && (!cached || cached.hasMore)) {
+          const earliestUtc = base[0]?.utcTime || 0;
+          const startNext = (cached && Date.now() - cached.t < MOOMOO_HIST_TTL && cached.nextTime)
+            ? cached.nextTime
+            : (earliestUtc > 0 ? earliestUtc * 1000 - 1000 : 0);
+          const startTok = (cached && Date.now() - cached.t < MOOMOO_HIST_TTL) ? cached.pageToken : '';
+          const hist = await moomooFetchHistoryPages({
+            code, ktype, ext, isDaily, tz, nowOff,
+            startNextTime: startNext,
+            startPageToken: startTok,
+            targetCount: need,
+            maxPages: Math.ceil(need / 300) + 5,
+          }).catch(() => ({ bars: [], nextTime: 0, pageToken: '', hasMore: false }));
+          base = moomooMergeBars(hist.bars, base);
+          if (moomooHistCache.size > 60) moomooHistCache.clear();
+          moomooHistCache.set(cacheKey, { t: Date.now(), bars: base, nextTime: hist.nextTime, pageToken: hist.pageToken, hasMore: hist.hasMore, name });
+        }
+        bars = base;
+      }
+    }
+
+    const last = bars[bars.length - 1];
+    return {
+      meta: {
+        symbol: code,
+        name,
+        currency: code.startsWith('HK.') ? 'HKD' : 'USD',
+        exchange: code.split('.')[0] || 'US',
+        type: 'EQUITY',
+        precision: 2,
+        price: last?.close ?? null,
+        tzOffset: isDaily ? 0 : nowOff,
+        sessionOpen: null,
+      },
+      bars,
+    };
+  }
+
+  async function moomooOlder(symbol, tf = '1D', prepost = false, beforeChartSec, count = 1500) {
+    const code = symbol.includes('.') ? symbol.toUpperCase() : `US.${symbol.toUpperCase()}`;
+    const ktype = MOOMOO_KTYPE[tf] || 2;
+    const isDaily = ktype === 2 || ktype === 3 || ktype === 4;
+    const ext = prepost && !isDaily ? 1 : 0;
+    const tz = code.startsWith('HK.') ? 'Asia/Hong_Kong' : 'America/New_York';
+    const nowOff = offsetAt(tz, Math.floor(Date.now() / 1000), code.startsWith('HK.') ? 28800 : -18000);
+    const beforeUtc = isDaily ? beforeChartSec : beforeChartSec - offsetAt(tz, beforeChartSec - nowOff, nowOff);
+    const hist = await moomooFetchHistoryPages({
+      code, ktype, ext, isDaily, tz, nowOff,
+      startNextTime: Math.floor(beforeUtc) * 1000 - 1000,
+      startPageToken: '',
+      targetCount: Math.min(Math.max(count, 370), 5000),
+      maxPages: Math.ceil(Math.min(Math.max(count, 370), 5000) / 300) + 2,
+    });
+    return {
+      bars: hist.bars.filter((b) => b.time < beforeChartSec),
+      done: !hist.hasMore,
+    };
+  }
+
+  return { moomooChart, moomooOlder };
+}

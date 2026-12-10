@@ -195,7 +195,7 @@
     {
       title: 'Market Tools',
       items: [['tr-btn', 'Trade'], ['sc-btn', 'Screener'], ['nw-btn', 'News'], ['op-btn', 'Options'],
-        ['hm-btn', 'Heatmap'], ['st-btn', 'Strategy'], ['ed-btn', 'Script editor'], ['fg-btn', 'Fear & Greed']],
+        ['hm-btn', 'Heatmap'], ['st-btn', 'Strategy'], ['ed-btn', 'Script editor'], ['fg-btn', 'Fear & Greed'], ['risk-btn', 'Risk calc']],
     },
     {
       title: 'Display & Settings',
@@ -471,14 +471,17 @@
     }
     window.addEventListener('wickline:tool', function (e) { syncDrawPill(e.detail); syncFavStripStates(); });
 
-    /* Collapse chart indicator legend once on initial mobile view so candles stay unobstructed */
-    var autoCollapsedDone = false;
-    function autoCollapseMobileLegend() {
-      if (autoCollapsedDone || innerWidth > 640) return;
-      var btn = document.querySelector('.cell .lg-toggle[aria-expanded="true"]');
-      if (btn && !btn.hidden) {
-        autoCollapsedDone = true;
-        btn.click();
+    /* Keep OHLC and indicator values readable on mobile: expand the chart legend once per
+       page load (a collapsed state may have been saved), instead of hiding the values. */
+    var legendHandled = false;
+    function ensureLegendExpanded() {
+      if (legendHandled || innerWidth > 640) return;
+      var collapsed = document.querySelector('.cell .lg-toggle[aria-expanded="false"]');
+      if (collapsed && !collapsed.hidden) {
+        legendHandled = true;
+        collapsed.click();
+      } else if (document.querySelector('.cell .lg-toggle[aria-expanded="true"]')) {
+        legendHandled = true;
       }
     }
 
@@ -523,7 +526,7 @@
     setInterval(function () {
       syncQuote();
       renderFavStrip(false);
-      autoCollapseMobileLegend();
+      ensureLegendExpanded();
     }, 500);
   }
   if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
@@ -597,4 +600,28 @@
       if (!modal.hidden && innerWidth <= 640) setTimeout(function () { input.focus(); }, 80);
     }).observe(modal, { attributes: true, attributeFilter: ['hidden'] });
   })();
+})();
+
+// Mobile primary navigation: reuses the existing desktop controls rather than duplicating business logic.
+(() => {
+  const nav = document.getElementById('mobile-bottom-nav');
+  if (!nav) return;
+
+  const actions = {
+    search: () => document.getElementById('symbol-btn')?.click(),
+    tools: () => document.getElementById('tools-btn')?.click(),
+    replay: () => document.getElementById('rp-btn')?.click(),
+    trade: () => document.getElementById('tr-btn')?.click(),
+    risk: () => document.getElementById('risk-btn')?.click(),
+    focus: (button) => {
+      const enabled = document.body.classList.toggle('mobile-focus');
+      button.setAttribute('aria-pressed', String(enabled));
+    }
+  };
+
+  nav.addEventListener('click', (event) => {
+    const button = event.target.closest('.mobile-nav-btn');
+    if (!button) return;
+    actions[button.dataset.mobileAction]?.(button);
+  });
 })();

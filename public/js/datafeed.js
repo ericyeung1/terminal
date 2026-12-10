@@ -502,7 +502,23 @@ class YahooLive {
     this.es = null;
     this.key = '';
     this.timer = null;
+    this.reconnectTimer = null;
+    this.reconnectDelay = 1000;
     this.direct = new YahooDirectStream((t) => this.dispatch(t));
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) this.handleConnectionRecovery();
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => this.handleConnectionRecovery());
+    }
+  }
+
+  handleConnectionRecovery() {
+    if ((typeof navigator !== 'undefined' && navigator.onLine === false) || !this.subs.size) return;
+    this.reconnectDelay = 1000;
+    this.reopen(true);
   }
 
   dispatch(t) {
@@ -528,14 +544,20 @@ class YahooLive {
     this.timer = setTimeout(() => this.reopen(), 200);
   }
 
-  async reopen() {
+  scheduleReconnect() {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => this.reopen(true), this.reconnectDelay);
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 30000);
+  }
+
+  async reopen(force = false) {
     if ((await dataMode()) !== 'server') {
       this.direct.setSymbols([...this.subs.keys()]);
       return;
     }
     const syms = [...this.subs.keys()].sort();
     const key = syms.join(',');
-    if (key === this.key && this.es) return;
+    if (!force && key === this.key && this.es) return;
     this.key = key;
     this.es?.close();
     this.es = null;
@@ -546,10 +568,19 @@ class YahooLive {
       ? apiUrl(`api/moomoo-oauth/stream?symbols=${encodeURIComponent(moomooSyms.join(','))}`)
       : apiUrl(`api/yahoo/stream?symbols=${encodeURIComponent(key)}`);
     this.es = new EventSource(streamUrl);
+    this.es.onopen = () => {
+      this.reconnectDelay = 1000;
+      window.dispatchEvent(new CustomEvent('wickline-stream-reconnected'));
+    };
     this.es.onmessage = (e) => {
       let t;
       try { t = JSON.parse(e.data); } catch { return; }
       this.dispatch(t);
+    };
+    this.es.onerror = () => {
+      this.es?.close();
+      this.es = null;
+      this.scheduleReconnect();
     };
   }
 }
@@ -584,7 +615,7 @@ function _isUsRthNow() {
   } catch { return true; }
 }
 
-const PRE_MARKET = 0, REGULAR_SESSION = 1, AFTER_HOURS = 2; // Yahoo marketHours; others = overnight
+const PRE_MARKET = 0, REGULAR_SESSION = 1, AFTER_HOURS = 2, OVERNIGHT = 3; // Yahoo/Moomoo marketHours
 
 /** Extended hours: on intraday charts, pre-market, after-hours and overnight trades build candles too. */
 export const extendedHours = {
@@ -703,7 +734,7 @@ class YahooFeed {
       const isUsEq = !/[=^]|-USD$/i.test(rawSym);
       if (isUsEq && t.m === REGULAR_SESSION && !_isUsRthNow()) return;
       const isExtTick = t.m !== REGULAR_SESSION;
-      const candle = t.m === REGULAR_SESSION || (this.ext && (t.m === PRE_MARKET || t.m === AFTER_HOURS));
+      const candle = t.m === REGULAR_SESSION || (this.ext && (t.m === PRE_MARKET || t.m === AFTER_HOURS || t.m === OVERNIGHT));
       if (isExtTick) extended?.({ price: t.p, session: t.m, time: t.t });
       else extended?.(null);
       if (!candle) return;
@@ -1026,6 +1057,7 @@ export class QuoteStream {
     this.unsubs = [];
     this.symbols = [];
     this.gen = 0;
+    this.abort = null;
     this.yahooBase = new Map(); // ticker -> { prevClose, precision, lastTickAt }
   }
 
@@ -1040,6 +1072,9 @@ export class QuoteStream {
 
   restart() {
     const gen = ++this.gen;
+    this.abort?.abort();
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
     for (const ws of this.sockets) { try { ws.close(); } catch { /* ignore */ } }
     this.sockets = [];
     this.timers.forEach(clearTimeout);
@@ -1094,6 +1129,7 @@ export class QuoteStream {
     const cleanSyms = tickers.map((t) => t.replace(/^US\./i, '').toUpperCase());
     const volByTicker = new Map();
     const extByTicker = new Map();
+    const liveExtAt = new Map(); // tickers that have received a live Pre/Post/Overnight tick
     const pollMoomooExt = () => fetch(apiUrl(`api/yahoo/quotes?symbols=${encodeURIComponent(cleanSyms.join(','))}`))
       .then((r) => (r.ok ? r.json() : []))
       .then((rows) => {
@@ -1102,7 +1138,14 @@ export class QuoteStream {
           const t = byShort.get(String(q.symbol || '').toUpperCase());
           if (!t) continue;
           if (Number.isFinite(q.volume)) volByTicker.set(t, q.volume);
-          if (Number.isFinite(q.extPrice)) extByTicker.set(t, { p: q.extPrice, c: q.extChange ?? null });
+          if (_isUsRthNow()) {
+            extByTicker.delete(t);
+            liveExtAt.delete(t);
+          } else if (Number.isFinite(q.extPrice) && !liveExtAt.has(t)) {
+            // Yahoo's chart stops at 20:00 ET, so it only fills Ext until a live tick (incl. overnight) arrives.
+            extByTicker.set(t, { p: q.extPrice, c: q.extChange ?? null });
+          }
+          const ext = extByTicker.get(t);
           const rth = lastByTicker.get(t) ?? q.price;
           const prev = prevByTicker.get(t) ?? q.prevClose ?? null;
           if (Number.isFinite(rth)) {
@@ -1111,8 +1154,8 @@ export class QuoteStream {
             this.onQuote('MOOMOO:' + t, {
               price: rth,
               change: prev ? ((rth - prev) / prev) * 100 : q.change ?? null,
-              extPrice: q.extPrice ?? null,
-              extChange: q.extChange ?? null,
+              extPrice: ext?.p ?? null,
+              extChange: ext?.c ?? null,
               volume: q.volume ?? null,
               precision: q.precision ?? 2,
             });
@@ -1135,6 +1178,7 @@ export class QuoteStream {
         const prev = prevByTicker.get(t) || null;
         const extChg = ((tick.p - rth) / rth) * 100;
         extByTicker.set(t, { p: tick.p, c: extChg });
+        liveExtAt.set(t, Date.now());
         this.onQuote('MOOMOO:' + t, {
           price: rth,
           change: prev ? ((rth - prev) / prev) * 100 : null,
@@ -1153,6 +1197,7 @@ export class QuoteStream {
       try {
         const tick = JSON.parse(ev.data);
         if (!tick || tick.p == null) return;
+        if (tick.m === REGULAR_SESSION && !_isUsRthNow()) return; // late regular print must not become Ext
         const raw = String(tick.s || '').toUpperCase();
         const t = tickers.find((x) => x.toUpperCase() === raw) || byShort.get(raw.replace(/^US\./, ''));
         if (t) {
@@ -1168,6 +1213,7 @@ export class QuoteStream {
               if (Math.abs(p - rthClose) > 1e-6) {
                 const extChg = ((p - rthClose) / rthClose) * 100;
                 extByTicker.set(t, { p, c: extChg });
+                liveExtAt.set(t, Date.now());
                 this.onQuote('MOOMOO:' + t, { price: rthClose, change: rthChg, extPrice: p, extChange: extChg, volume: volByTicker.get(t) ?? null, precision: 2 });
               }
             }
@@ -1299,6 +1345,11 @@ export class QuoteStream {
     };
     const poll = async () => {
       if (gen !== this.gen) return;
+      if (document.hidden) {
+        // Avoid background network work; refresh shortly after the tab becomes visible.
+        this.timers.push(setTimeout(poll, 30000));
+        return;
+      }
       let every = 60000;
       try {
         if ((await dataMode()) === 'server') {
@@ -1317,5 +1368,16 @@ export class QuoteStream {
       if (gen === this.gen) this.timers.push(setTimeout(poll, every));
     };
     poll();
+
+    const refreshAfterReconnect = () => {
+      if (gen !== this.gen) return;
+      clearTimeout(this.timers.at(-1));
+      poll();
+    };
+    window.addEventListener('wickline-stream-reconnected', refreshAfterReconnect);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshAfterReconnect();
+    });
+    window.addEventListener('online', refreshAfterReconnect);
   }
 }

@@ -5,6 +5,13 @@ import { openPublish } from './community.js';
 import { $, esc, store } from './util.js';
 import { t, locale } from './i18n.js';
 import { askConfirm } from './confirm-dialog.js';
+import { looksLikeSpec, SPEC_YAML_EXAMPLE, SPEC_JSON_EXAMPLE } from './spec-compiler.js';
+
+// Strategy templates written as YAML / JSON (appended, so the indexes of the other templates don't change).
+if (!TEMPLATES.some((tpl) => tpl.code === SPEC_YAML_EXAMPLE)) {
+  TEMPLATES.push({ label: 'EMA Cross (YAML)', name: 'EMA Cross (YAML)', code: SPEC_YAML_EXAMPLE });
+  TEMPLATES.push({ label: 'RSI Mean Reversion (JSON)', name: 'RSI Mean Reversion (JSON)', code: SPEC_JSON_EXAMPLE });
+}
 
 const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'of', 'in', 'new',
   'true', 'false', 'null', 'undefined', 'NaN', 'break', 'continue', 'typeof', 'switch', 'case', 'default', 'do',
@@ -81,6 +88,10 @@ strategy.exit({ stopLoss: 2, takeProfit: 4 })</pre>
 <p>${t('ed.doc.strategyOrders')}</p>
 <p>${t('ed.doc.onBar')}</p>
 <p class="ed-note">${t('ed.doc.fills')}</p>
+<h4>JSON / YAML strategies</h4>
+<p>Instead of code, a strategy can be written as JSON or YAML (start from New &rarr; EMA Cross (YAML) or RSI Mean Reversion (JSON)). Top-level keys: <code>name capital commission size overlay inputs indicators plots hlines entries closes exits</code>.</p>
+<p>Indicators: <code>sma ema wma rma hma dema tema linreg stdev sum highest lowest change mom roc rsi zscore percentrank</code> (source, length), <code>atr mfi wpr</code> (length), <code>tr obv vwap</code>, <code>shift</code> (source, bars), <code>macd</code> (fast, slow, signal, output: macd|signal|hist), <code>supertrend</code> (factor, length, output: value|direction). A length can be a number or the name of an input.</p>
+<p>Conditions: <code>crossover crossunder above below atLeast atMost</code> take two values, like <code>{ crossover: [fast, slow] }</code>; combine them with <code>and</code> / <code>or</code> (a list) and <code>not</code>. Exits: <code>stopLoss takeProfit trailing</code>.</p>
 <h4>${t('ed.doc.helpers')}</h4>
 <p>${t('ed.doc.helpersText')}</p>
 <p class="ed-note">${t('ed.doc.sandbox')}</p>`;
@@ -127,7 +138,7 @@ export class ScriptEditor {
     // New script menu
     const menu = $('#ed-new-menu');
     // Two groups, so a signals indicator is never mistaken for a strategy that can be backtested.
-    const isStrategy = (tpl) => /^\s*strategy\(/m.test(tpl.code);
+    const isStrategy = (tpl) => /^\s*strategy\(/m.test(tpl.code) || looksLikeSpec(tpl.code);
     const item = (tpl) => `<button class="layout-opt" data-tpl="${TEMPLATES.indexOf(tpl)}">${esc(tpl.label)}</button>`;
     const group = (title, note, list) => `<div class="menu-title">${esc(title)}<small>${esc(note)}</small></div>${list.map(item).join('')}`;
     menu.innerHTML = group(t('ed.new.indicators'), t('ed.new.indicatorsNote'), TEMPLATES.filter((tpl) => !isStrategy(tpl)))

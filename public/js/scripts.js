@@ -4,6 +4,7 @@ import { uid } from './util.js';
 import { sanitizeResult } from './script-sanitize.js';
 import { usesUtcTime } from './script-time.js';
 import { t } from './i18n.js';
+import { looksLikeSpec, compileSpec } from './spec-compiler.js';
 
 const KEY = 'wickline.scripts';
 const TIMEOUT_MS = 3000;
@@ -144,7 +145,11 @@ class ScriptEngine {
    * it may run (a backtest over a long date range needs more than a chart's few seconds).
    */
   run(code, bars, inputs = {}, ctx = {}, key = null, { timeoutMs = TIMEOUT_MS } = {}) {
-    const src = String(code ?? '');
+    let src = String(code ?? '');
+    // A JSON/YAML strategy description is turned into the equivalent script first; everything after is unchanged.
+    if (looksLikeSpec(src)) {
+      try { src = compileSpec(src); } catch (e) { return Promise.reject(new ScriptError(String(e.message).slice(0, 300))); }
+    }
     const k = key == null || key === '' ? codeKey(src) : `script:${key}`;
     return new Promise((resolve, reject) => {
       // The bars are packed now, so a run that has to wait for a worker still uses the bars of this moment.

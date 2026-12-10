@@ -31,6 +31,8 @@ export function createAiChat({ getChartContext }) {
   const sendBtn = $('#ai-send');
 
   let providers = [];
+  let keys = {};
+  let keyRow = null;
   let loaded = false;
   let activeProvider = null;
   let activeModel = '';
@@ -104,7 +106,68 @@ export function createAiChat({ getChartContext }) {
 
     providerSel.disabled = !hasAnyProvider();
     renderModelControls();
+    renderKeyRow();
     syncComposerState();
+  }
+
+  function setKeyStatus(text) {
+    const el = keyRow?.querySelector('.ai-key-status');
+    if (el) el.textContent = text;
+  }
+
+  async function sendKey(method, key) {
+    const r = await fetch(method === 'DELETE' ? '/api/ai/key?provider=omniroute' : '/api/ai/key', {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      ...(method === 'PUT' ? { body: JSON.stringify({ provider: 'omniroute', key }) } : {}),
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(d?.error || `Request failed (HTTP ${r.status})`);
+  }
+
+  function ensureKeyRow() {
+    if (keyRow || !providerSel?.parentElement) return keyRow;
+    keyRow = document.createElement('form');
+    keyRow.className = 'ai-key-row';
+    keyRow.autocomplete = 'off';
+    keyRow.style.cssText = 'display:flex;gap:6px;align-items:center;padding:6px 10px;font-size:11px;';
+    keyRow.innerHTML = '<input type="password" class="ai-key-input" placeholder="OmniRoute API key" autocomplete="off" spellcheck="false" maxlength="200" style="flex:1;min-width:0">'
+      + '<button type="submit" class="tb-btn">Save</button>'
+      + '<button type="button" class="tb-btn ai-key-remove">Remove</button>'
+      + '<span class="ai-key-status" aria-live="polite"></span>';
+    providerSel.parentElement.insertAdjacentElement('afterend', keyRow);
+    keyRow.addEventListener('keydown', (e) => e.stopPropagation());
+    keyRow.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const inputEl = keyRow.querySelector('.ai-key-input');
+      const key = inputEl.value.trim();
+      inputEl.value = '';
+      if (!key) return;
+      setKeyStatus('Saving…');
+      try {
+        await sendKey('PUT', key);
+        await loadProviders(true);
+      } catch (err) {
+        setKeyStatus(err.message || 'Could not save the key.');
+      }
+    });
+    keyRow.querySelector('.ai-key-remove').addEventListener('click', async () => {
+      setKeyStatus('Removing…');
+      try {
+        await sendKey('DELETE');
+        await loadProviders(true);
+      } catch (err) {
+        setKeyStatus(err.message || 'Could not remove the key.');
+      }
+    });
+    return keyRow;
+  }
+
+  function renderKeyRow() {
+    const row = ensureKeyRow();
+    if (!row) return;
+    row.hidden = !providers.some((p) => p.id === 'omniroute');
+    setKeyStatus(keys.omniroute ? 'Key saved' : 'No key saved');
   }
 
   function renderModelControls() {
@@ -246,6 +309,7 @@ export function createAiChat({ getChartContext }) {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const data = await r.json();
       providers = Array.isArray(data?.providers) ? data.providers : [];
+      keys = data?.keys && typeof data.keys === 'object' ? data.keys : {};
       loaded = true;
       activeProvider = pickBestProvider(providers, savedProvider());
     } catch {

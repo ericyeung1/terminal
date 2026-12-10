@@ -1,0 +1,327 @@
+/* Mobile refinements, layered on the consolidated mobile layout in style.css (<= 640px).
+   style.css owns the structure: hidden top bar, chart-filling workspace, 44px chart dock,
+   52px bottom nav, full-screen watchlist and bottom sheets. This file only adjusts it.
+   Nothing here applies above 640px, so the desktop layout is untouched. */
+
+@media (max-width: 640px) {
+  /* The chart is the page: no quote strip over it and no band reserved for one. */
+  .mob-top { display: none !important; }
+  body,
+  body.wl-closed {
+    padding-top: env(safe-area-inset-top, 0px);
+    /* Dock (44px) + bottom nav (52px) are reserved exactly, so the time axis is never covered. */
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .workspace,
+  .charts {
+    min-height: 0;
+  }
+
+  /* Watchlist: more symbols per screen. Two lines per row (ticker + name, price + Ext)
+     fit in 40px; the Ext sub-line under price and change stays visible. */
+  body #wl-rows .wl-row {
+    height: 40px !important;
+  }
+  body #wl-rows .wl-hdr {
+    height: 28px !important;
+  }
+  body #wl-rows .wl-row .wl-sym b {
+    font-size: 12.5px;
+  }
+  body #wl-rows .wl-row .wl-sym small {
+    font-size: 9.5px;
+  }
+  body #wl-rows .wl-row .wl-sub-ext {
+    font-size: 9.5px;
+    margin-top: 0;
+  }
+  body #wl-rows .wl-sec {
+    min-height: 28px;
+  }
+}
+
+/* Mobile primary navigation and chart focus mode */
+.mobile-bottom-nav {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 90;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+  padding: 6px max(6px, env(safe-area-inset-left)) max(6px, env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  border-top: 1px solid var(--border);
+  backdrop-filter: blur(12px);
+}
+
+.mobile-nav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 52px;
+  padding: 6px 2px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 10px/1 var(--font, system-ui, sans-serif);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mobile-nav-btn svg {
+  width: 21px;
+  height: 21px;
+}
+
+.mobile-nav-btn:active,
+.mobile-nav-btn[aria-pressed="true"] {
+  color: var(--accent, #38bdf8);
+  background: color-mix(in srgb, var(--accent, #38bdf8) 12%, transparent);
+}
+
+@media (max-width: 820px) and (pointer: coarse) {
+  body.mobile-focus .topbar,
+  body.mobile-focus .toolbar,
+  body.mobile-focus .editor:not([hidden]) {
+    display: none !important;
+  }
+
+  body.mobile-focus .charts {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    padding-bottom: 68px;
+  }
+}
+
+/* Mobile tool panels: News, Screener, Heatmap, Options, Trading, Strategy tester, Script editor.
+   On a phone each opens full-screen above the bottom nav instead of as a short strip under the chart. */
+@media (max-width: 640px), (max-width: 820px) and (pointer: coarse) {
+  .editor:not([hidden]) {
+    position: fixed;
+    top: env(safe-area-inset-top, 0px);
+    left: 0;
+    right: 0;
+    bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+    z-index: 95;
+    height: auto !important;
+    max-height: none !important;
+    border-top: 0;
+  }
+  body.wl-open .editor:not([hidden]) { display: none; }
+  .editor .ed-resize { display: none; }
+
+  /* Header: roomy tap targets, long hints hidden, close button always reachable */
+  .editor .ed-bar { height: 48px; padding: 0 0 0 12px; gap: 8px; }
+  .editor .ed-bar .sc-sub { display: none; }
+  .editor .ed-bar .tb-btn,
+  .editor .ed-bar .select,
+  .editor .ed-bar .btn-primary { min-height: 36px; }
+  .editor .ed-bar .tb-btn.icon { width: 44px; height: 44px; font-size: 22px; }
+  .editor .ed-bar > .tb-btn.icon:last-child {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    flex: none;
+    background: var(--bg);
+    box-shadow: -10px 0 8px -4px var(--bg);
+  }
+  .editor .st-tabs button { height: 36px; padding: 0 12px; }
+
+  /* News */
+  .news .nw-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
+  .news .nw-cal { border-left: 0; }
+  .news:not(.nw-show-cal) .nw-cal { display: none; }
+  .news.nw-show-cal .nw-feed { display: none; }
+  .nw-mob-tabs { display: flex; flex: none; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+  .nw-mob-tabs button { flex: 1; height: 38px; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: 14px; font-weight: 600; }
+  .nw-mob-tabs button.on { background: var(--accent-soft); color: var(--accent-text); }
+  .nw-tools { padding: 8px 12px; gap: 8px; }
+  .nw-tools .select { height: 34px; font-size: 13px; }
+  .nw-seg button { min-height: 32px; padding: 5px 12px; font-size: 13px; }
+  .nw-topics button { min-height: 32px; padding: 5px 12px; font-size: 13px; }
+  .nw-pick { height: 34px; padding: 0 12px; font-size: 13px; }
+  .nw-trending { padding: 0 12px 8px; font-size: 13px; }
+  .nw-list, .nw-cal-list { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .nw-row { gap: 12px; padding: 12px 14px; }
+  .nw-time { width: 44px; font-size: 12px; }
+  .nw-title { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+  .nw-flag { font-size: 11px; line-height: 17px; }
+  .nw-meta { gap: 6px 10px; margin-top: 6px; font-size: 12.5px; }
+  .nw-tk { padding: 0 9px; border-radius: 12px; font-size: 12.5px; line-height: 24px; }
+  .nw-next { padding: 8px 14px; font-size: 12.5px; }
+  .nw-day { padding: 7px 14px; font-size: 12.5px; }
+  .nw-cal-list { overflow-x: auto; }
+  .nw-table { font-size: 13px; }
+  .nw-table th { padding: 5px 8px; font-size: 11px; }
+  .nw-table td { padding: 10px 8px; }
+  .nw-pop { top: 46px; width: min(340px, calc(100% - 16px)); }
+  .nw-pop-row { padding: 11px 14px; font-size: 14px; }
+  .nw-pop-sets button { min-height: 34px; font-size: 13px; }
+
+  /* Screener, Heatmap and Options toolbars */
+  .hm-tools .select, .op-tools .select { height: 34px; font-size: 13px; }
+
+  /* Paper trading: ticket on top, lists below (the 270px side column left no room for the lists) */
+  .tr-body { flex-direction: column; }
+  .tr-ticket {
+    width: auto;
+    max-height: 58%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+  }
+  .tr-ticket label { grid-template-columns: 84px 1fr; }
+  .tr-ticket input[type="number"], .tr-settings input { height: 40px; font-size: 16px; }
+  .tr-ticket .select { height: 40px; font-size: 16px; }
+  .tr-side button { height: 38px; }
+  .tr-sizes button { padding: 6px 10px; font-size: 12px; }
+  .tr-place { height: 44px; font-size: 15px; }
+  .tr-table { font-size: 13px; }
+  .tr-table td { padding: 9px 10px; }
+
+  /* Script editor: reference and console go under the code instead of beside it */
+  .editor .ed-body { flex-direction: column; }
+  .editor .ed-side {
+    width: auto !important;
+    max-height: 38%;
+    flex: none;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+
+/* The News | Calendar switch exists only on phones */
+.nw-mob-tabs { display: none; }
+
+/* Phone calendar: each release or earnings report is a card instead of a seven-column table row */
+@media (max-width: 640px), (max-width: 820px) and (pointer: coarse) {
+  .nw-mob-tabs { display: flex; }
+  .nw-table, .nw-table tbody { display: block; width: 100%; }
+  .nw-table thead { display: none; }
+  .nw-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .nw-table td { padding: 0; border: 0; white-space: normal; }
+  .nw-table .nw-ctime { order: 1; width: auto; font-size: 12.5px; font-weight: 600; }
+  .nw-table .nw-cc { order: 2; width: auto; }
+  .nw-table .nw-imp { order: 3; width: auto; padding-right: 0 !important; }
+  .nw-table .nw-ev {
+    order: 4;
+    flex: 0 0 100%;
+    width: 100%;
+    max-width: none;
+    overflow: visible;
+    font-size: 14.5px;
+    line-height: 1.35;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .nw-table .nw-num {
+    order: 5;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    text-align: left;
+    font-size: 14px;
+  }
+  .nw-table .nw-num[title]::before {
+    content: attr(title);
+    display: block;
+    margin-bottom: 1px;
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nw-table .nw-num:empty::after { content: "\2014"; color: var(--muted); }
+  .nw-er:active td { background: var(--hover); }
+}
+
+/* Phone News panel: controls at the bottom, within thumb reach. Headlines and the calendar fill the top. */
+@media (max-width: 640px), (max-width: 820px) and (pointer: coarse) {
+  .news .nw-body { order: 5; }
+  .nw-mob-tabs {
+    order: 10;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
+    background: var(--panel);
+  }
+  .nw-mob-tabs button { height: 44px; font-size: 15px; }
+
+  .nw-feed .nw-trending { order: 0; }
+  .nw-feed .nw-list { order: 1; border-top: 0; }
+  .nw-cal .nw-next { order: 0; border-top: 0; border-bottom: 1px solid var(--border); }
+  .nw-cal .nw-cal-list { order: 1; border-top: 0; }
+  .nw-feed .nw-tools,
+  .nw-cal .nw-tools {
+    order: 2;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .nw-feed .nw-tools .nw-seg button,
+  .nw-feed .nw-tools .nw-topics button,
+  .nw-cal .nw-tools .nw-seg button { min-height: 40px; }
+  .nw-cal .nw-tools .select,
+  .nw-feed .nw-tools .select,
+  .nw-cal .nw-pick { height: 40px; }
+  .nw-cal .nw-check { min-height: 40px; font-size: 13px; }
+  .nw-cal .nw-pop {
+    top: auto;
+    bottom: 62px;
+    max-height: calc(100% - 80px);
+  }
+}
+
+/* Phone tool panels, redesigned for one hand: the bar with the Close button sits at the bottom, and the
+   chart dock is hidden while a panel is open so nothing overlaps the panel. */
+@media (max-width: 640px), (max-width: 820px) and (pointer: coarse) {
+  .editor:not([hidden]) { z-index: 100; }
+  body.tool-open .mob-dock { display: none !important; }
+
+  .editor .ed-bar {
+    order: 10;
+    height: 56px;
+    padding: 0 0 0 12px;
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
+    background: var(--panel);
+  }
+  .editor .ed-bar .tb-btn,
+  .editor .ed-bar .select,
+  .editor .ed-bar .btn-primary { min-height: 40px; }
+  .editor .ed-bar > .tb-btn.icon:last-child {
+    width: 56px;
+    height: 56px;
+    background: var(--panel);
+    box-shadow: -10px 0 8px -4px var(--panel);
+  }
+
+  /* News: its header is replaced by the bottom switch, which carries its own Close button */
+  .news .ed-bar { display: none; }
+  .nw-mob-tabs { align-items: stretch; }
+  .nw-mob-close {
+    flex: none;
+    width: 56px;
+    height: 44px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    color: var(--text-strong);
+    font-size: 18px;
+  }
+}

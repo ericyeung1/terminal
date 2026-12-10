@@ -1,28 +1,51 @@
-﻿# Wickline Terminal — Agent Onboarding Guide
+﻿## Testing and verification
 
-## Environment & Workflow
-- **Project Root:** `G:\My Drive\project\terminal` (syncs with Google Drive)
-- **Version:** `v0.1.24` (Docker Edition)
-- **Local URL:** `http://localhost:5173`
-- **Build & Restart:** `docker compose up -d --build` (then hard-refresh browser with `Ctrl+Shift+R`)
-- **Syntax Check Before Rebuilding:** Always run `node --check <file>` on modified `.mjs`/`.js` files.
+Before claiming a change is complete:
 
-## Hard Rules
-1. **Never guess file contents or schemas.** Inspect with `Select-String` / `Get-Content` first.
-2. **Preserve existing API-key Moomoo source.** OAuth Moomoo (`moomooOAuth` / `moomooOAuthStreamer`) is an *additional* source, not a replacement.
-3. **PowerShell-first:** Provide copy-pasteable PowerShell scripts using `@' ... '@ | Set-Content` (avoids PowerShell quote-escaping bugs).
-4. **Backups:** Root `server.mjs` was restored from `_archive/server.mjs.v24.bak`.
+1. Run `node --check <modified-file>` for every modified `.mjs` or `.js` file.
+2. Rebuild with:
+   docker compose up -d --build
+3. Run the relevant test:
+   docker exec wickline node test/multi-replay.test.mjs
+4. Hard-refresh `http://localhost:5173` with `Ctrl+Shift+R`.
+5. Verify the affected behavior in the browser.
 
-## Core File Map
-- `server.mjs` — Node.js HTTP/SSE server, API routes (`/api/yahoo/*`, `/api/moomoo-oauth/*`, `/api/health`, `/api/test/connection`), Yahoo & Moomoo streamers.
-- `public/js/datafeed.js` — `YahooLive`, `YahooFeed`, `QuoteStream` (`startYahoo`, `startMoomoo`), RTH/Ext routing, 10s batch quote polling.
-- `public/js/chart-view.js` — Lightweight Charts wrapper, `setExtended()` / `applyExtLine()`, Bar Replay engine (`applyReplayClock`, `syncReplayBar`, `_emitReplayClock`).
-- `public/js/quote-list.js` — Watchlist rendering (`onQuote`, `paint`), flash animations, and left-edge `.wl-splitter` resize handle.
-- `public/css/style.css` — Main CSS Grid layout (`grid-template-columns: 48px minmax(0, 1fr) var(--wl-w, 420px)`), Watchlist & chart styles.
-- `public/js/moomoo-oauth-ui.js` — Moomoo OAuth UI integration and symbol search/add buttons.
-- `public/js/search.js` — Unified symbol search modal.
+For changes involving quotes, extended hours, replay, charts, watchlists, APIs,
+Moomoo, or Yahoo data, explicitly state:
+- What was verified
+- Which commands were run
+- Test results
+- What was not verified
 
-## Documentation Index
-- `docs/ARCHITECTURE.md` — System architecture, grid layout, and API endpoints.
-- `docs/DATA_AND_EXTENDED_HOURS.md` — Live quote streaming, RTH vs Extended Hours rules, and Moomoo/Yahoo parity.
-- `docs/REPLAY_AND_ROADMAP.md` — Synchronized Bar Replay mechanics and remaining backlog.
+Do not claim success based on assumptions.
+
+## Security and safety rules
+
+- Never commit, print, log, or expose API keys, OAuth tokens, cookies, credentials, or secrets.
+- Do not place secrets in client-side JavaScript, browser storage, documentation, tests, or example commands.
+- Treat Yahoo and Moomoo responses, URLs, symbols, and user input as untrusted.
+- Do not disable authentication, validation, rate limits, error handling, or tests to make a feature work.
+- Do not run destructive Docker, filesystem, Git, or network commands without explicit approval.
+- Do not modify Moomoo OAuth, API-key Moomoo, SSE streaming, or data-source routing without first explaining the impact.
+
+## Additional files
+
+- `test/` — Automated tests; inspect before changing replay, datafeed, or server behavior.
+- `docs/` — Architecture, extended-hours data rules, and replay roadmap.
+- `_archive/` — Historical backups; do not treat as active source unless explicitly restoring.
+- `docker-compose.yml` — Container build, ports, volumes, and runtime configuration.
+- `Dockerfile` — Build and runtime image configuration.
+- `package.json` — Dependencies and available scripts.
+
+## Agent workflow
+
+1. Inspect the relevant files and existing patterns.
+2. Explain the likely cause and proposed change.
+3. Ask for approval before large, risky, or multi-file changes.
+4. Make the smallest change that satisfies the request.
+5. Run syntax checks and relevant tests.
+6. Rebuild only when necessary.
+7. Report changed files, commands run, test output, browser verification, and remaining risks.
+
+Do not refactor unrelated code. Do not introduce a new dependency without explaining
+why it is necessary and asking for approval.

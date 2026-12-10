@@ -9,8 +9,9 @@
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "build": "node --check server.mjs",
-    "lint": "node --check server.mjs",
+    "build": "node --check server.mjs && node --check services/moomoo-oauth-routes.mjs && node --check services/system-routes.mjs && node --check services/universe-routes.mjs && node --check services/market-data-routes.mjs && node --check services/screener-heatmap-routes.mjs && node --check services/options-routes.mjs && node --check services/news-calendar-routes.mjs && node --check services/cryptocap-routes.mjs && node --check services/yahoo-tools-routes.mjs && node --check services/debug-routes.mjs",
+    "lint": "npm run build",
+    "test:services": "node test/service-modules.test.mjs",
     "desktop": "electron .",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",

@@ -1139,10 +1139,10 @@ export class ChartView {
     }
     this.main.attachPrimitive(this.drawings);
     this.main.attachPrimitive(this.countdown);
-    this.main.attachPrimitive(this.sessionShading);
     c.panes()[0]?.setPreserveEmptyPane(true);
     this.applyScaleMode();
     this._lastPriceLineColor = null;
+    this._lastValueHidden = null;
     this.applyAlertLines();
     this.applyExtLine();
     for (const x of this.paperLines.values()) x.line = null;
@@ -1830,6 +1830,13 @@ export class ChartView {
       this._lastPriceLineColor = barColor;
       this.main.applyOptions({ priceLineColor: barColor });
     }
+    // Outside RTH the chart shows exactly two price lines: the regular close and the
+    // extended-hours (pre / after / overnight) price. The series' own last-value label is hidden.
+    const hideLastValue = !this.isCrypto && !_inRth && showExt;
+    if (this._lastValueHidden !== hideLastValue) {
+      this._lastValueHidden = hideLastValue;
+      this.main.applyOptions({ lastValueVisible: !hideLastValue });
+    }
   }
 
   /** Autoscale that also fits the extended-hours price, so its line can't sit off-screen. */
@@ -2029,6 +2036,7 @@ export class ChartView {
         }
       }
       this.bars = bars;
+      this.lastUpdateAt = Date.now();
       this.feed = f;
       if (this.replay) {
         this.replay.more = !!windowMore;
@@ -2070,9 +2078,10 @@ export class ChartView {
       this.hooks.onLoad?.(this);
       this.hooks.onChange?.(this);
       f.subscribe({
-        bars: (b) => { if (this.feed === f) this.applyBars(b); },
+        bars: (b) => { if (this.feed === f) { this.lastUpdateAt = Date.now(); this.applyBars(b); } },
         tick: (t) => {
           if (this.feed !== f) return;
+          this.lastUpdateAt = Date.now();
           this.applyTick(t);
           if (this.replay || this.isCrypto) return;
           const last = this.bars[this.bars.length - 1]?.close;

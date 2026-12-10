@@ -1,3 +1,15 @@
+function updateMoomooBadge(connected) {
+  const badge = document.getElementById('moomoo-status-badge');
+  if (!badge) return;
+  badge.hidden = false;
+  badge.onclick = () => document.getElementById('settings-btn')?.click();
+  badge.classList.toggle('connected', Boolean(connected));
+  badge.classList.toggle('disconnected', !connected);
+  badge.title = connected
+    ? 'Moomoo OAuth connected'
+    : 'Moomoo OAuth not connected — open Settings → Data sources to connect';
+}
+
 async function refreshMoomooOAuthUi() {
   const connectBtn = document.getElementById('set-moomoo-oauth-connect');
   const disconnectBtn = document.getElementById('set-moomoo-oauth-disconnect');
@@ -7,6 +19,7 @@ async function refreshMoomooOAuthUi() {
   try {
     const r = await fetch('/api/moomoo-oauth/status');
     const st = await r.json();
+    updateMoomooBadge(Boolean(st.connected));
     connectBtn.hidden = Boolean(st.connected);
     disconnectBtn.hidden = !st.connected;
     testBtn.hidden = !st.connected;
@@ -16,6 +29,7 @@ async function refreshMoomooOAuthUi() {
         : 'Not connected. Click "Connect Moomoo" to sign in via OAuth 2.1.';
     }
   } catch (e) {
+    updateMoomooBadge(false);
     if (resEl) resEl.textContent = 'OAuth status unavailable: ' + e.message;
   }
 }
@@ -118,9 +132,11 @@ if (document.readyState === 'loading') {
       const st = await r.json();
       moomooConnected = Boolean(st?.connected);
       statusChecked = true;
+      updateMoomooBadge(moomooConnected);
     } catch {
       moomooConnected = false;
       statusChecked = false;
+      updateMoomooBadge(false);
     }
     return moomooConnected;
   }
@@ -129,6 +145,8 @@ if (document.readyState === 'loading') {
     moomooConnected = false;
     statusChecked = false;
   };
+
+  window.__wicklineMoomooConnectionState = () => ({ connected: moomooConnected, checked: statusChecked });
 
   /**
    * Unified search provider consumed by SymbolSearch in public/js/search.js.
@@ -154,7 +172,18 @@ if (document.readyState === 'loading') {
   };
 
   function wireDisplayCleaner() {
-    new MutationObserver(cleanDisplayText).observe(document.body, { childList: true, subtree: true, characterData: true });
+    // Coalesce: live quotes mutate the DOM constantly, so clean at most once per 250 ms and
+    // drop the records our own edits caused (otherwise the cleanup retriggers itself).
+    let cleanTimer = null;
+    const observer = new MutationObserver(() => {
+      if (cleanTimer) return;
+      cleanTimer = setTimeout(() => {
+        cleanTimer = null;
+        cleanDisplayText();
+        observer.takeRecords();
+      }, 250);
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     cleanDisplayText();
     window.addEventListener('message', (ev) => {
       if (ev.data?.type === 'moomoo-oauth-done') {

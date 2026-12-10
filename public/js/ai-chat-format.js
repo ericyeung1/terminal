@@ -33,10 +33,10 @@ function shortTime(sec) {
 /**
  * Extracts a compact, token-efficient technical summary from the active ChartView.
  */
-export function summarizeChartContext({ symbol, ticker, source, timeframe, indicators, bars } = {}) {
+export function summarizeChartContext({ symbol, ticker, source, timeframe, indicators, bars, facts, strategy, news, replayClock } = {}) {
   if (!symbol && !ticker) return null;
   const list = Array.isArray(bars) ? bars : [];
-  const slice = list.slice(-20);
+  const slice = list.slice(-12);
   const last = slice.length ? slice[slice.length - 1] : null;
   const prev = slice.length >= 2 ? slice[slice.length - 2] : null;
 
@@ -92,6 +92,10 @@ export function summarizeChartContext({ symbol, ticker, source, timeframe, indic
     periodLow: formatNum(periodLow),
     indicators: indNames,
     candles,
+    facts: facts || null,
+    strategy: strategy || null,
+    news: Array.isArray(news) ? news : null,
+    replayClock: Number.isFinite(replayClock) ? replayClock : null,
   };
 }
 
