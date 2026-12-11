@@ -38,10 +38,15 @@ export function normalizeApiPath(pathname: string): { pathname: string; versione
   return { pathname, versioned: false };
 }
 
-/** Whether a request targets a private or state-mutating route that must not use wildcard CORS. */
+/**
+ * Whether a request targets a private or state-mutating route that must not use wildcard CORS.
+ * Module routes (/api/modules/*) are always private: modules may hold wallets, signals or other
+ * user data, so they never get `Access-Control-Allow-Origin: *`.
+ */
 export function isPrivateRoute(pathname: string, method = 'GET'): boolean {
   const m = method.toUpperCase();
   if (pathname.startsWith('/api/ai/')) return true;
+  if (pathname.startsWith('/api/modules/')) return true;
   if (pathname.startsWith('/api/moomoo-oauth/') || pathname.startsWith('/api/moomoo/oauth/')) return true;
   if (pathname.startsWith('/api/history/') && m !== 'GET') return true;
   return false;

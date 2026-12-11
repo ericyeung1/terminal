@@ -3,6 +3,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RegisteredModuleSummary } from '../types/market.ts';
+import { parseOriginAllowlist, resolvePrivateCorsOrigin } from './security.ts';
 
 export type ModuleRouteHandler = (
   url: URL,
@@ -50,6 +51,54 @@ function matchesRoute(pattern: string, pathname: string): boolean {
   return pathname === pattern;
 }
 
+/**
+ * Module responses never carry `Access-Control-Allow-Origin: *`. Before a module handler runs,
+ * wrap `res.writeHead` so any wildcard or handler-supplied CORS origin is replaced with the
+ * request's own origin (same-origin) or an origin from ALLOWED_ORIGINS, or removed entirely.
+ */
+function enforcePrivateCors(req: IncomingMessage, res: ServerResponse): void {
+  const origin = resolvePrivateCorsOrigin(req, parseOriginAllowlist(process.env.ALLOWED_ORIGINS));
+  res.removeHeader('Access-Control-Allow-Origin');
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+
+  const target = res as unknown as { writeHead: (...args: unknown[]) => ServerResponse };
+  const original = target.writeHead.bind(res);
+  target.writeHead = (...args: unknown[]): ServerResponse => {
+    let index = -1;
+    for (let i = 1; i < args.length; i++) {
+      const candidate = args[i];
+      if (candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        index = i;
+        break;
+      }
+    }
+    const given = index >= 0 ? (args[index] as Record<string, unknown>) : {};
+    const cleaned: Record<string, unknown> = {};
+    let vary: string | null = null;
+    for (const [key, value] of Object.entries(given)) {
+      const lower = key.toLowerCase();
+      if (lower === 'access-control-allow-origin') continue;
+      if (lower === 'vary') {
+        vary = String(value);
+        continue;
+      }
+      cleaned[key] = value;
+    }
+    if (origin) {
+      cleaned['Access-Control-Allow-Origin'] = origin;
+      cleaned.Vary = vary ? `${vary}, Origin` : 'Origin';
+    } else if (vary) {
+      cleaned.Vary = vary;
+    }
+    if (index >= 0) args[index] = cleaned;
+    else args.push(cleaned);
+    return original(...args);
+  };
+}
+
 export function createModuleRegistry(): ModuleRegistry {
   const modules = new Map<string, { name: string; routes: Array<{ method: string; path: string; handler: ModuleRouteHandler }>; markers: boolean }>();
 
@@ -91,6 +140,7 @@ export function createModuleRegistry(): ModuleRegistry {
       for (const route of mod.routes) {
         if (route.method !== '*' && route.method !== method) continue;
         if (!matchesRoute(route.path, url.pathname)) continue;
+        enforcePrivateCors(req, res);
         const result = await route.handler(url, req, res);
         if (result !== false) return true;
       }
