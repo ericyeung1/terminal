@@ -7,10 +7,18 @@ interface Captured {
   headers: Record<string, unknown>;
 }
 
-function fakeRes(captured: Captured) {
-  const res = {
+interface FakeRes {
+  headersSent: boolean;
+  writeHead(status: number, headers?: Record<string, unknown>): FakeRes;
+  end(): FakeRes;
+  setHeader(): FakeRes;
+  removeHeader(): FakeRes;
+}
+
+function fakeRes(captured: Captured): FakeRes {
+  const res: FakeRes = {
     headersSent: false,
-    writeHead(status: number, headers?: Record<string, unknown>) {
+    writeHead(status, headers) {
       captured.status = status;
       captured.headers = headers ?? {};
       return res;

@@ -1,4 +1,5 @@
 // Stage 2 foundation module: centralized server constants.
+import { parseOriginAllowlist } from '../http/security.ts';
 
 export const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -38,6 +39,10 @@ export const PAGE_CONNECT_SRC = [
   'wss://webapi-quote.moomoo.com/ws',
 ];
 
+// Pages that may frame Terminal: itself plus the origins in EMBED_ALLOWED_ORIGINS.
+// Read once at startup, so changing the variable needs a restart.
+export const FRAME_ANCESTORS = ["'self'", ...parseOriginAllowlist(process.env.EMBED_ALLOWED_ORIGINS)];
+
 export const PAGE_CSP = [
   "default-src 'self'",
   "script-src 'self'",
@@ -45,6 +50,7 @@ export const PAGE_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   `connect-src 'self' ${PAGE_CONNECT_SRC.join(' ')}`,
+  `frame-ancestors ${FRAME_ANCESTORS.join(' ')}`,
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'self'",
