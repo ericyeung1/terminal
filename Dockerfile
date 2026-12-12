@@ -1,5 +1,5 @@
-# Dockerfile for patched Wickline with Multi-Chart Synchronized Bar Replay
-# Builds directly from this local folder (does NOT clone upstream GitHub).
+# Dockerfile for patched Wickline Terminal
+# Builds directly from this local folder (does NOT clone upstream GitHub) and runs as non-root `node`.
 
 FROM node:24-slim
 
@@ -15,15 +15,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
 
 COPY . .
-RUN mkdir -p /data
+RUN mkdir -p /data && chown -R node:node /app /data
 
+USER node
+
+VOLUME ["/data"]
 EXPOSE 5173
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 5173) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["npm", "start"]
+CMD ["node", "server.mjs"]

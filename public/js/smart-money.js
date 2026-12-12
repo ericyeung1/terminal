@@ -12,7 +12,9 @@ import {
   describeFlowMetric,
   describeFreshness,
   isSafeInstrumentId,
+  isWalletPinned,
   mergeSmartMoneyEvents,
+  resolveSavedView,
   resolveSignalChartTarget,
   signalToChartMarker,
 } from './smart-money-model.js';
@@ -25,9 +27,7 @@ const VIEWS = [
   ['ranking', 'Ranking'],
 ];
 const POLL_MS = 30_000;
-const WINDOWS = ['', '5m', '15m', '1h', '4h', '1d', '1w'];
-const METRICS = ['', 'net_flow_usd', 'open_interest', 'funding_rate', 'long_short_ratio', 'put_call_ratio', 'perp_basis'];
-const DIRECTIONS = ['', 'long', 'short', 'neutral'];
+const PAGE_LIMIT = 25;
 
 const toneClass = (v) => (Number(v) > 0 ? 'up' : Number(v) < 0 ? 'down' : '');
 const money = (v) => {
@@ -48,7 +48,7 @@ export class SmartMoneyPanel {
    * @param {(symbol: string) => void} opts.onPick
    * @param {(marker: Record<string, any>, signal: Record<string, any>) => void} [opts.onSignal]
    * @param {() => string} [opts.getActiveSymbol]
-   * @param {string} [opts.baseUrl]
+   * @param {string | (() => string)} [opts.baseUrl]
    */
   constructor({ onPick, onSignal, getActiveSymbol, baseUrl = '' } = {}) {
     this.onPick = onPick;
@@ -59,20 +59,43 @@ export class SmartMoneyPanel {
     this.el = $('#smart-money');
     this.body = $('#sm-body');
     this.statusEl = $('#sm-status');
+    this.pagerEl = $('#sm-pager');
+    this.savedViewEl = $('#sm-filter-saved-view');
     this.view = 'signals';
+    this.offset = 0;
     this.signals = [];
+    this.preferences = { pinnedWallets: [], savedViews: [], alertPreferences: null };
     this.timer = null;
     this.loading = false;
     this.requestSeq = 0;
     this.lastSource = null;
+    this.lastWarnings = [];
+    this.lastPagination = { limit: PAGE_LIMIT, offset: 0, total: 0, hasMore: false };
 
     this.el.querySelector('#sm-close')?.addEventListener('click', () => this.close());
     this.el.querySelectorAll('[data-sm-view]').forEach((btn) => {
       btn.addEventListener('click', () => this.setView(btn.dataset.smView));
     });
-    this.el.addEventListener('change', () => this.load());
-    this.el.addEventListener('submit', (e) => { e.preventDefault(); this.load(); });
+    this.el.addEventListener('change', (e) => {
+      if (e.target === this.savedViewEl) {
+        this.applySelectedSavedView();
+        return;
+      }
+      this.offset = 0;
+      if (this.savedViewEl && this.savedViewEl.value) this.savedViewEl.value = '';
+      this.load();
+    });
+    this.el.addEventListener('submit', (e) => { e.preventDefault(); this.offset = 0; this.load(); });
     this.el.addEventListener('click', (e) => this.onClick(e));
+    this.el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        const row = e.target.closest('tr[data-instrument]');
+        if (row) {
+          e.preventDefault();
+          this.activateRow(row);
+        }
+      }
+    });
   }
 
   get isOpen() {
@@ -106,6 +129,7 @@ export class SmartMoneyPanel {
   setView(view) {
     if (!VIEWS.some(([id]) => id === view) || view === this.view) return;
     this.view = view;
+    this.offset = 0;
     this.signals = [];
     this.syncTabs();
     this.load();
@@ -118,18 +142,63 @@ export class SmartMoneyPanel {
     });
   }
 
+  syncPreferences(preferences) {
+    if (!preferences || typeof preferences !== 'object') return;
+    this.preferences = {
+      pinnedWallets: Array.isArray(preferences.pinnedWallets) ? preferences.pinnedWallets : [],
+      savedViews: Array.isArray(preferences.savedViews) ? preferences.savedViews : [],
+      alertPreferences: preferences.alertPreferences || null,
+    };
+    if (!this.savedViewEl) return;
+    const current = this.savedViewEl.value;
+    const options = ['<option value="">Custom</option>'].concat(
+      this.preferences.savedViews.map((sv) => `<option value="${esc(sv.id)}">${esc(sv.name)}</option>`),
+    );
+    this.savedViewEl.innerHTML = options.join('');
+    if (current && this.preferences.savedViews.some((sv) => sv.id === current)) {
+      this.savedViewEl.value = current;
+    }
+  }
+
+  applySelectedSavedView() {
+    const id = String(this.savedViewEl?.value || '').trim();
+    const resolved = resolveSavedView(this.preferences.savedViews, id);
+    if (!resolved) {
+      this.offset = 0;
+      this.load();
+      return;
+    }
+    const setVal = (sel, val) => { const el = $(sel); if (el) el.value = val; };
+    setVal('#sm-filter-instrument', resolved.filters.instrumentId);
+    setVal('#sm-filter-window', resolved.filters.window);
+    setVal('#sm-filter-direction', resolved.filters.direction);
+    setVal('#sm-filter-metric', resolved.filters.metric);
+    setVal('#sm-filter-min', resolved.filters.minScore);
+    const pinEl = $('#sm-filter-pinned');
+    if (pinEl) pinEl.checked = Boolean(resolved.filters.pinnedOnly);
+    this.offset = 0;
+    this.signals = [];
+    if (VIEWS.some(([vid]) => vid === resolved.view)) this.view = resolved.view;
+    this.syncTabs();
+    this.load();
+  }
+
   filters() {
     const instrumentId = String($('#sm-filter-instrument')?.value || '').trim();
     const metric = String($('#sm-filter-metric')?.value || '').trim();
     const window = String($('#sm-filter-window')?.value || '').trim();
     const direction = String($('#sm-filter-direction')?.value || '').trim();
     const minScore = String($('#sm-filter-min')?.value || '').trim();
-    const params = new URLSearchParams({ limit: '25', offset: '0' });
+    const pinnedOnly = Boolean($('#sm-filter-pinned')?.checked);
+    const savedViewId = String(this.savedViewEl?.value || '').trim();
+    const params = new URLSearchParams({ limit: String(PAGE_LIMIT), offset: String(this.offset) });
     if (instrumentId) params.set('instrumentId', instrumentId);
     if (metric) params.set('metric', metric);
     if (window) params.set('window', window);
     if (direction) params.set('direction', direction);
     if (minScore) params.set('minScore', minScore);
+    if (pinnedOnly) params.set('pinnedOnly', '1');
+    if (savedViewId) params.set('savedViewId', savedViewId);
     return params;
   }
 
@@ -137,10 +206,37 @@ export class SmartMoneyPanel {
     const src = this.lastSource;
     const fresh = describeFreshness(src);
     const reason = src?.reason ? esc(src.reason) : '';
+    const pinnedCount = this.preferences.pinnedWallets.length;
+    const alertInfo = this.preferences.alertPreferences
+      ? `Alerts: ${this.preferences.alertPreferences.enabled ? 'on' : 'off'}`
+      : '';
+    const prefSummary = [
+      pinnedCount ? `${pinnedCount} pinned` : '',
+      alertInfo,
+    ].filter(Boolean).join(' · ');
     const warnings = Array.isArray(this.lastWarnings) ? this.lastWarnings.map((w) => `<span>${esc(w)}</span>`).join('') : '';
     const label = src ? `${esc(src.label || 'Smart Money')} · ${fresh.label} · ${fresh.ageText}` : 'Not loaded';
     this.statusEl.className = `sm-status ${fresh.tone}`;
-    this.statusEl.innerHTML = `<b>${label}</b>${reason ? `<i>${reason}</i>` : ''}${warnings ? `<small>${warnings}</small>` : ''}`;
+    this.statusEl.innerHTML = `<b>${label}</b>${prefSummary ? `<i>${esc(prefSummary)}</i>` : ''}${reason ? `<i>${reason}</i>` : ''}${warnings ? `<small>${warnings}</small>` : ''}`;
+  }
+
+  renderPager() {
+    if (!this.pagerEl) return;
+    const p = this.lastPagination || { limit: PAGE_LIMIT, offset: 0, total: 0, hasMore: false };
+    if (!p.total || (p.offset === 0 && !p.hasMore)) {
+      this.pagerEl.hidden = true;
+      this.pagerEl.innerHTML = '';
+      return;
+    }
+    const start = p.offset + 1;
+    const end = Math.min(p.total, p.offset + p.limit);
+    this.pagerEl.hidden = false;
+    this.pagerEl.innerHTML = `
+      <span>Showing ${start}–${end} of ${p.total}</span>
+      <span class="spacer"></span>
+      <button type="button" class="tb-btn" data-sm-page="prev" ${p.offset <= 0 ? 'disabled' : ''}>Previous</button>
+      <button type="button" class="tb-btn" data-sm-page="next" ${!p.hasMore ? 'disabled' : ''}>Next</button>
+    `;
   }
 
   async load({ quiet = false } = {}) {
@@ -159,14 +255,20 @@ export class SmartMoneyPanel {
       if (!r.ok) throw new Error(data?.error || `HTTP ${r.status}`);
       this.lastSource = data?.source || null;
       this.lastWarnings = data?.warnings || [];
-      if (view === 'signals') this.signals = mergeSmartMoneyEvents(this.signals, data.signals || []);
+      this.lastPagination = data?.pagination || { limit: PAGE_LIMIT, offset: this.offset, total: 0, hasMore: false };
+      if (data?.preferences) this.syncPreferences(data.preferences);
+      if (view === 'signals') {
+        this.signals = this.offset === 0 ? mergeSmartMoneyEvents(this.signals, data.signals || []) : (data.signals || []);
+      }
       this.render(data);
     } catch (e) {
       if (seq !== this.requestSeq) return;
       this.lastSource = null;
+      this.lastPagination = { limit: PAGE_LIMIT, offset: 0, total: 0, hasMore: false };
       this.statusEl.className = 'sm-status warn';
       this.statusEl.innerHTML = '<b>Smart Money unavailable</b><i>Charts and market feeds are unaffected.</i>';
       this.body.innerHTML = `<div class="st-empty"><b>Could not load Smart Money</b><span>${esc(e.message || String(e))}</span></div>`;
+      this.renderPager();
     } finally {
       if (seq === this.requestSeq) this.loading = false;
     }
@@ -174,6 +276,7 @@ export class SmartMoneyPanel {
 
   render(data) {
     this.renderStatus();
+    this.renderPager();
     const view = data?.view || this.view;
     if (view === 'wallets') return this.renderWallets(data);
     if (view === 'signals') return this.renderSignals(data);
@@ -192,11 +295,14 @@ export class SmartMoneyPanel {
   }
 
   renderWallets(data) {
+    const pinnedList = this.preferences.pinnedWallets;
     const rows = (data.wallets || []).map((w) => {
       const inst = w.instrumentId && isSafeInstrumentId(w.instrumentId) ? w.instrumentId : '';
+      const pinned = isWalletPinned(w, pinnedList);
+      const pinBadge = pinned ? ' <span class="sm-chip sm-pin">Pinned</span>' : '';
       const pos = w.positioning ? `<span class="sm-chip">${esc(w.positioning.label)} · ${confidencePct(w.positioning.confidence)}</span>` : '—';
-      return `<tr data-instrument="${esc(inst)}" ${inst ? 'class="clickable" tabindex="0"' : ''}>
-        <td><b>${esc(w.label || w.walletId)}</b><small>${esc(w.walletId)}</small></td>
+      return `<tr data-instrument="${esc(inst)}" data-pinned="${pinned ? '1' : '0'}" ${inst ? 'class="clickable" tabindex="0"' : ''}>
+        <td><b>${esc(w.label || w.walletId)}</b>${pinBadge}<small>${esc(w.walletId)}</small></td>
         <td>${esc((w.tags || []).join(', ') || '—')}</td>
         <td>${money(w.equityUsd)}</td>
         <td class="${toneClass(w.pnl24hUsd)}">${money(w.pnl24hUsd)}</td>
@@ -259,11 +365,7 @@ export class SmartMoneyPanel {
     if (!this.table(['#', 'Instrument', 'Score', 'Net flow', 'Change', 'Available'], rows)) this.empty('rankings');
   }
 
-  onClick(e) {
-    const link = e.target.closest('a[href]');
-    if (link) return; // validated research deep links open normally
-    const row = e.target.closest('tr[data-instrument]');
-    if (!row) return;
+  activateRow(row) {
     const instrumentId = row.dataset.instrument;
     const symbol = resolveCanonicalInstrumentId(instrumentId);
     if (!symbol) return;
@@ -277,5 +379,21 @@ export class SmartMoneyPanel {
       const workspace = signal ? buildSignalWorkspacePath(signal, { baseUrl: this.baseUrl(), tf: '' }) : null;
       if (workspace) window.history.replaceState(null, '', workspace.workspacePath);
     }
+  }
+
+  onClick(e) {
+    const pageBtn = e.target.closest('button[data-sm-page]');
+    if (pageBtn) {
+      if (pageBtn.dataset.smPage === 'prev') this.offset = Math.max(0, this.offset - PAGE_LIMIT);
+      else if (pageBtn.dataset.smPage === 'next') this.offset += PAGE_LIMIT;
+      this.signals = [];
+      this.load();
+      return;
+    }
+    const link = e.target.closest('a[href]');
+    if (link) return; // validated research deep links open normally
+    const row = e.target.closest('tr[data-instrument]');
+    if (!row) return;
+    this.activateRow(row);
   }
 }

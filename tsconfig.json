@@ -20,6 +20,7 @@
     "http/**/*.ts",
     "lib/**/*.ts",
     "modules/**/*.ts",
+    "scripts/smart-money-migration.ts",
     "test/**/*.ts",
     "public/js/embed-bridge.js",
     "public/js/timeframes.js"

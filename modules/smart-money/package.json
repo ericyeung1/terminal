@@ -1,0 +1,28 @@
+{
+  "name": "@wickline/smart-money-portable",
+  "version": "1.0.0",
+  "description": "Versioned portable Smart Money domain, application, durable SQLite store, and cutover tooling package mounted via Terminal's module registry.",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./index.ts",
+    "./domain": "./domain/signals.ts",
+    "./application": "./application/service.ts",
+    "./adapters/sqlite": "./adapters/sqlite-store.ts",
+    "./http": "./http/routes.ts",
+    "./migration": "./migration/cutover-tooling.ts"
+  },
+  "smartMoneyProvenance": {
+    "sourceContract": "stratlab:s05-smart-money-v1",
+    "algorithmVersion": "t05a-smart-money-v1",
+    "snapshotSchemaVersion": 1,
+    "transferMode": "versioned-package",
+    "pureDomainBoundary": true,
+    "forbiddenImports": [
+      "react",
+      "react-dom",
+      "express",
+      "stratlab"
+    ]
+  }
+}

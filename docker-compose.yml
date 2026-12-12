@@ -5,6 +5,13 @@ services:
       dockerfile: Dockerfile
     image: wickline:local-28
     container_name: wickline
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
     ports:
       - "127.0.0.1:${WICKLINE_PORT:-5173}:5173"
     environment:

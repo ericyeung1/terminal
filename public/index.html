@@ -193,6 +193,11 @@
         <button id="sm-close" class="tb-btn icon" title="Close" aria-label="Close" data-i18n-title="common.close" data-i18n-aria-label="common.close">✕</button>
       </div>
       <form id="sm-filters" class="sm-filters" autocomplete="off">
+        <label>Saved view
+          <select id="sm-filter-saved-view" name="savedViewId">
+            <option value="">Custom</option>
+          </select>
+        </label>
         <label>Instrument <input id="sm-filter-instrument" name="instrumentId" placeholder="eq:nasdaq:AAPL" spellcheck="false"></label>
         <label>Window
           <select id="sm-filter-window" name="window">
@@ -213,10 +218,12 @@
           </select>
         </label>
         <label>Min score <input id="sm-filter-min" name="minScore" type="number" min="0" max="1" step="0.05" placeholder="0"></label>
+        <label class="sm-check"><input id="sm-filter-pinned" name="pinnedOnly" type="checkbox"> Pinned only</label>
         <button class="tb-btn" type="submit">Refresh</button>
       </form>
       <div id="sm-status" class="sm-status" role="status" aria-live="polite"></div>
       <div id="sm-body" class="sm-body"></div>
+      <div id="sm-pager" class="sm-pager" hidden></div>
     </section>
     <section id="heatmap" class="editor heatmap" hidden aria-label="Heatmap" data-i18n-aria-label="app.hm.title">
       <div class="ed-resize" title="Drag to resize" data-i18n-title="common.dragToResize"></div>

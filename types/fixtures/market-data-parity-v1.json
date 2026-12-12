@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "description": "Stage T07 market-data parity fixtures covering exchange calendars/DST, partial vs final bars, corporate actions (split vs split+dividend vs unadjusted), session scope (rth/extended/24x7), time units (seconds vs milliseconds), and provider fallback provenance.",
+  "calendars": [
+    {
+      "name": "US equity winter EST RTH open (09:30 America/New_York = 14:30 UTC)",
+      "exchange": "NASDAQ",
+      "exchangeTimezone": "America/New_York",
+      "calendar": "XNYS",
+      "instrumentType": "EQUITY",
+      "utcSec": 1736951400,
+      "expectedLocal": "2025-01-15 09:30",
+      "expectedOffsetSec": -18000,
+      "sessionScope": "rth"
+    },
+    {
+      "name": "US equity summer EDT RTH open (09:30 America/New_York = 13:30 UTC)",
+      "exchange": "NASDAQ",
+      "exchangeTimezone": "America/New_York",
+      "calendar": "XNYS",
+      "instrumentType": "EQUITY",
+      "utcSec": 1752586200,
+      "expectedLocal": "2025-07-15 09:30",
+      "expectedOffsetSec": -14400,
+      "sessionScope": "rth"
+    },
+    {
+      "name": "HKEX morning session open (09:30 Asia/Hong_Kong = 01:30 UTC)",
+      "exchange": "HKEX",
+      "exchangeTimezone": "Asia/Hong_Kong",
+      "calendar": "XHKG",
+      "instrumentType": "EQUITY",
+      "utcSec": 1736904600,
+      "expectedLocal": "2025-01-15 09:30",
+      "expectedOffsetSec": 28800,
+      "sessionScope": "rth"
+    },
+    {
+      "name": "Crypto 24x7 UTC midnight bar",
+      "exchange": "BINANCE",
+      "exchangeTimezone": "UTC",
+      "calendar": "24X7",
+      "instrumentType": "CRYPTOCURRENCY",
+      "utcSec": 1736899200,
+      "expectedLocal": "2025-01-15 00:00",
+      "expectedOffsetSec": 0,
+      "sessionScope": "24x7"
+    }
+  ],
+  "partialBars": [
+    {
+      "name": "Intraday 5m bar still inside active 5-minute window is partial",
+      "barOpenUtcSec": 1736951400,
+      "spacingSec": 300,
+      "nowUtcSec": 1736951520,
+      "expectedStatus": "partial"
+    },
+    {
+      "name": "Intraday 5m bar at exact close boundary is final",
+      "barOpenUtcSec": 1736951400,
+      "spacingSec": 300,
+      "nowUtcSec": 1736951700,
+      "expectedStatus": "final"
+    },
+    {
+      "name": "Completed historical daily bar is final",
+      "barOpenUtcSec": 1736899200,
+      "spacingSec": 86400,
+      "nowUtcSec": 1737072000,
+      "expectedStatus": "final"
+    }
+  ],
+  "corporateActions": {
+    "description": "2-for-1 stock split and $2 cash dividend across 2025-06-10; split-adjusted vs split+dividend vs unadjusted must never be silently stitched.",
+    "splitAdjustedHistory": {
+      "provider": "yahoo",
+      "adjustments": "split",
+      "bars": [
+        { "time": 1749427200, "utcTime": 1749427200, "open": 100, "high": 102, "low": 99, "close": 101, "volume": 1000000 },
+        { "time": 1749513600, "utcTime": 1749513600, "open": 101, "high": 104, "low": 100, "close": 103, "volume": 1200000 }
+      ]
+    },
+    "splitDividendAdjustedTail": {
+      "provider": "moomoo",
+      "adjustments": "split+dividend",
+      "bars": [
+        { "time": 1749513600, "utcTime": 1749513600, "open": 99, "high": 102, "low": 98, "close": 101, "volume": 1200000 },
+        { "time": 1749600000, "utcTime": 1749600000, "open": 101, "high": 105, "low": 100, "close": 104, "volume": 1100000 }
+      ]
+    },
+    "unadjustedTail": {
+      "provider": "alpaca-raw",
+      "adjustments": "none",
+      "bars": [
+        { "time": 1749513600, "utcTime": 1749513600, "open": 202, "high": 208, "low": 200, "close": 206, "volume": 600000 },
+        { "time": 1749600000, "utcTime": 1749600000, "open": 206, "high": 210, "low": 204, "close": 208, "volume": 550000 }
+      ]
+    },
+    "matchingSplitTail": {
+      "provider": "yahoo",
+      "adjustments": "split",
+      "bars": [
+        { "time": 1749513600, "utcTime": 1749513600, "open": 101, "high": 104, "low": 100, "close": 103, "volume": 1200000 },
+        { "time": 1749600000, "utcTime": 1749600000, "open": 103, "high": 106, "low": 102, "close": 105, "volume": 1150000 }
+      ]
+    }
+  },
+  "timeUnits": {
+    "validEpochSeconds": 1736951400,
+    "invalidEpochMilliseconds": 1736951400000
+  }
+}

@@ -199,6 +199,7 @@ export interface SmartMoneyStore {
 
   recordAlertDelivery(input: AlertDeliveryInput, nowMs: number): { inserted: boolean; record: AlertDeliveryRecord };
   markAlertDelivered(tenantId: string, idempotencyKey: string, nowMs: number): void;
+  listAlertDeliveries(tenantId: string): AlertDeliveryRecord[];
   countAlerts(tenantId: string): number;
 
   upsertWatchlist(tenantId: string, name: string, instrumentIds: string[], nowMs: number): void;

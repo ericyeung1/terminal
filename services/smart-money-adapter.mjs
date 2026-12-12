@@ -8,6 +8,7 @@
 // no browser state forks.
 import { createHash } from 'node:crypto';
 import {
+  SAFE_VIEW_ID_RE,
   SMART_MONEY_METRICS,
   SMART_MONEY_VIEWS,
   SMART_MONEY_WINDOWS,
@@ -143,6 +144,21 @@ export function parseSmartMoneyQuery(searchParams) {
     filters.minScore = n;
   }
 
+  const rawPinned = String(searchParams.get('pinnedOnly') || '').trim().toLowerCase();
+  if (rawPinned === '1' || rawPinned === 'true') {
+    filters.pinnedOnly = true;
+  } else if (rawPinned && rawPinned !== '0' && rawPinned !== 'false') {
+    return { ok: false, status: 400, code: 'invalid_pinned_only', error: 'pinnedOnly must be boolean.' };
+  }
+
+  const savedViewId = String(searchParams.get('savedViewId') || '').trim();
+  if (savedViewId) {
+    if (!SAFE_VIEW_ID_RE.test(savedViewId)) {
+      return { ok: false, status: 400, code: 'invalid_saved_view_id', error: 'Invalid savedViewId.' };
+    }
+    filters.savedViewId = savedViewId;
+  }
+
   return { ok: true, query: { limit, offset, filters } };
 }
 
@@ -160,6 +176,8 @@ export function buildSmartMoneyUpstreamUrl(config, view, query) {
   if (f.direction) url.searchParams.set('direction', f.direction);
   if (f.metric) url.searchParams.set('metric', f.metric);
   if (f.minScore !== undefined) url.searchParams.set('minScore', String(f.minScore));
+  if (f.pinnedOnly) url.searchParams.set('pinnedOnly', '1');
+  if (f.savedViewId) url.searchParams.set('savedViewId', f.savedViewId);
   return url.toString();
 }
 
@@ -176,6 +194,7 @@ function paginate(items, query) {
 function applyFilters(view, items, filters) {
   let out = items;
   if (filters.instrumentId) out = out.filter((x) => x.instrumentId === filters.instrumentId);
+  if (view === 'wallets' && filters.pinnedOnly) out = out.filter((x) => Boolean(x.pinned));
   if (view === 'signals' && filters.direction) out = out.filter((x) => x.direction === filters.direction);
   if (view === 'flow' && filters.metric) out = out.filter((x) => x.metric === filters.metric);
   if (filters.minScore !== undefined) {
@@ -186,6 +205,22 @@ function applyFilters(view, items, filters) {
     });
   }
   return out;
+}
+
+function fixturePreferences() {
+  return {
+    pinnedWallets: ['w-fake-1', 'w-fake-3'],
+    savedViews: [
+      { id: 'sv-pinned-wallets', name: 'Pinned wallets', view: 'wallets', filters: { pinnedOnly: true } },
+      { id: 'sv-high-conviction-long', name: 'High-conviction longs', view: 'signals', filters: { direction: 'long', minScore: 0.55 } },
+      { id: 'sv-funding-1h', name: '1h funding radar', view: 'flow', filters: { metric: 'funding_rate', window: '1h' } },
+    ],
+    alertPreferences: {
+      enabled: true,
+      minScore: 0.7,
+      channels: ['in-app'],
+    },
+  };
 }
 
 function fixtureSource(nowMs) {
@@ -206,12 +241,14 @@ function fixtureItems(view) {
     semantics,
   });
   if (view === 'wallets') {
+    const pinnedSet = new Set(fixturePreferences().pinnedWallets);
     return FIXTURE_INSTRUMENTS.map((instrumentId, i) => ({
       sourceEventId: `fixture-wallet-${i + 1}`,
       walletId: `w-fake-${i + 1}`,
       label: `Fixture wallet ${i + 1}`,
       chain: 'fixture',
       tags: i % 2 === 0 ? ['fixture', 'large'] : ['fixture'],
+      pinned: pinnedSet.has(`w-fake-${i + 1}`),
       instrumentId,
       equityUsd: 1_000_000 * (i + 1),
       pnl24hUsd: (i % 2 === 0 ? 1 : -1) * 12_500 * (i + 1),
@@ -287,6 +324,7 @@ function fixtureEnvelope(view, query, nowMs) {
     source: fixtureSource(nowMs),
     filters: query.filters,
     pagination,
+    preferences: fixturePreferences(),
     warnings: ['Deterministic fixture data (STRATLAB_SMART_MONEY_FAKE=1); not live StratLab data.'],
   };
   envelope[view] = page;
@@ -452,7 +490,8 @@ export function createSmartMoneyRoutes({
 
   return async function handleSmartMoney(url, req, res) {
     if (!url.pathname.startsWith(prefix)) return false;
-    const view = url.pathname.slice(prefix.length);
+    const rawView = url.pathname.slice(prefix.length);
+    const view = rawView === 'rankings' ? 'ranking' : rawView;
     if (!isView(view)) return false;
     if (req.method !== 'GET') return false;
 
@@ -460,6 +499,17 @@ export function createSmartMoneyRoutes({
     const principal = principalFor(req);
     if (!principal) {
       sendJson?.(res, 401, { error: 'Authentication required.', requestId });
+      return true;
+    }
+
+    const proxyFlag = String(env.SMART_MONEY_PROXY_ENABLED ?? '1').trim().toLowerCase();
+    if (proxyFlag === '0' || proxyFlag === 'false' || proxyFlag === 'off') {
+      sendJson?.(res, 410, {
+        error: 'The temporary Smart Money proxy has been retired. Use the portable Smart Money module endpoints instead.',
+        code: 'smart_money_proxy_retired',
+        replacement: `/api/v1/modules/smart-money/${view}`,
+        requestId,
+      });
       return true;
     }
 

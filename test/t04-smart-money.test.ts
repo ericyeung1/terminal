@@ -22,7 +22,9 @@ import {
   buildSignalResearchLinks,
   buildSignalWorkspacePath,
   describeFreshness,
+  isWalletPinned,
   mergeSmartMoneyEvents,
+  resolveSavedView,
   resolveSignalChartTarget,
   signalToChartMarker,
 } from '../public/js/smart-money-model.js';
@@ -351,4 +353,41 @@ test('T04 model dedupes by sourceEventId/revision, converts to epoch seconds, an
   assert.equal(signalToChartMarker({ ...newer, instrumentId: 'not-canonical' }), null);
   assert.deepEqual(buildSignalResearchLinks({ ...newer, strategyId: '../../etc/passwd' }), { strategy: null, backtest: '/research/backtests/backtest_1', dataset: '/research/datasets/dataset_1' });
   assert.equal(describeFreshness({ status: 'stale', stale: true, fetchedAt: AS_OF }, Date.parse(AS_OF) + 90_000).label, 'Stale');
+
+  const resolvedView = resolveSavedView([
+    { id: 'sv-1', name: 'Pinned', view: 'wallets', filters: { pinnedOnly: true, window: '1h' } },
+  ], 'sv-1')!;
+  assert.equal(resolvedView.view, 'wallets');
+  assert.equal(resolvedView.filters.pinnedOnly, true);
+  assert.equal(resolvedView.filters.window, '1h');
+  assert.equal(resolveSavedView([], 'missing'), null);
+  assert.equal(isWalletPinned({ walletId: 'w-1' }, ['w-1']), true);
+  assert.equal(isWalletPinned({ walletId: 'w-2', pinned: true }, []), true);
+  assert.equal(isWalletPinned({ walletId: 'w-3' }, ['w-1']), false);
 });
+
+test('T04 /api/smart-money/rankings route, pinnedOnly/savedViewId filters, and source preferences work end-to-end', async () => {
+  const cookie = await mintSession();
+  const res = await fetch(`${base}/api/smart-money/rankings?limit=5&offset=0&savedViewId=sv-1`, { headers: { Cookie: cookie } });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  assert.equal(body.view, 'ranking');
+  assert.equal(body.ranking[0].instrumentId, 'eq:nasdaq:AAPL');
+
+  const badSaved = await fetch(`${base}/api/smart-money/wallets?savedViewId=../../bad`, { headers: { Cookie: cookie } });
+  assert.equal(badSaved.status, 400);
+  assert.equal((await badSaved.json() as any).code, 'invalid_saved_view_id');
+
+  const fakeCfg = resolveSmartMoneyConfig({ STRATLAB_SMART_MONEY_FAKE: '1' });
+  const pinnedOnly = await getSmartMoneyView('wallets', {
+    principal: 'session:x',
+    query: { limit: 10, offset: 0, filters: { pinnedOnly: true } },
+    config: fakeCfg,
+    nowMs: () => Date.parse(AS_OF),
+  });
+  assert.equal(pinnedOnly.wallets!.length, 2);
+  assert.ok(pinnedOnly.wallets!.every((w) => w.pinned === true));
+  assert.deepEqual(pinnedOnly.preferences?.pinnedWallets, ['w-fake-1', 'w-fake-3']);
+  assert.ok((pinnedOnly.preferences?.savedViews.length ?? 0) >= 3);
+});
+

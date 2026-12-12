@@ -4372,6 +4372,10 @@ body:not(.nav-collapsed) .sb-collapse-btn svg { transform: rotate(180deg); }
 .sm-table tr.clickable { cursor: pointer; }
 .sm-table tr.clickable:hover, .sm-table tr.clickable:focus-visible { background: var(--panel-2); outline: none; }
 .sm-chip { display: inline-block; padding: 1px 7px; border-radius: 10px; background: var(--panel-2); color: var(--text); font-size: 11.5px; }
+.sm-pin { border: 1px solid var(--border); color: var(--up); margin-left: 4px; }
+.sm-check { cursor: pointer; }
+.sm-check input[type="checkbox"] { height: auto; padding: 0; margin: 0; }
+.sm-pager { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); flex: none; }
 @media (max-width: 720px) {
   .sm-filters input#sm-filter-instrument { width: 130px; }
   .sm-status small { display: none; }

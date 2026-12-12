@@ -192,3 +192,44 @@ export function describeFlowMetric(row) {
   }[metric] || 'Source-reported derivative metric.';
   return { formatted, unit, meaning };
 }
+
+/**
+ * Resolves a source-owned saved view into a normalized UI filter state without forking
+ * operational state. Returns null if the savedViewId is not found.
+ * @param {Array<Record<string, any>>} savedViews
+ * @param {string} savedViewId
+ */
+export function resolveSavedView(savedViews, savedViewId) {
+  if (!Array.isArray(savedViews) || !savedViewId) return null;
+  const match = savedViews.find((v) => v && v.id === savedViewId);
+  if (!match) return null;
+  const f = match.filters || {};
+  return {
+    id: String(match.id),
+    name: String(match.name || match.id),
+    view: String(match.view || 'signals'),
+    filters: {
+      instrumentId: f.instrumentId ? String(f.instrumentId) : '',
+      window: f.window ? String(f.window) : '',
+      direction: f.direction ? String(f.direction) : '',
+      metric: f.metric ? String(f.metric) : '',
+      minScore: f.minScore != null ? String(f.minScore) : '',
+      pinnedOnly: Boolean(f.pinnedOnly),
+      savedViewId: String(match.id),
+    },
+  };
+}
+
+/**
+ * Checks whether a wallet is pinned according to either the row flag or the source-owned
+ * preferences list (`preferences.pinnedWallets`).
+ * @param {Record<string, any>} wallet
+ * @param {readonly string[]} pinnedWallets
+ */
+export function isWalletPinned(wallet, pinnedWallets = []) {
+  if (!wallet || typeof wallet !== 'object') return false;
+  if (wallet.pinned === true) return true;
+  if (!wallet.walletId || !Array.isArray(pinnedWallets)) return false;
+  return pinnedWallets.includes(String(wallet.walletId));
+}
+

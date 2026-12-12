@@ -1,4 +1,7 @@
 import { DAY } from './yahoo-chart.mjs';
+import { classifyBarStatus, inferCalendar, inferSessionScope } from '../lib/market-data-parity.mjs';
+
+const KTYPE_SPACING_SEC = { 1: 60, 2: DAY, 3: 7 * DAY, 4: 30 * DAY, 5: 300, 6: 300, 7: 900, 8: 1800, 9: 3600 };
 
 export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRaw, offsetAt }) {
   const moomooHistCache = new Map(); // "code|ktype|ext" -> { t, bars, nextTime, pageToken, hasMore, name }
@@ -135,17 +138,27 @@ export function createMoomooChart({ MOOMOO_KTYPE, moomooRestGet, moomooRestGetRa
     }
 
     const last = bars[bars.length - 1];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const exchange = code.startsWith('HK.') ? 'HKEX · Moomoo' : 'Moomoo';
+    const spacingSec = KTYPE_SPACING_SEC[ktype] || (isDaily ? DAY : 60);
     return {
       meta: {
         symbol: code,
         name,
         currency: code.startsWith('HK.') ? 'HKD' : 'USD',
-        exchange: code.startsWith('HK.') ? 'HKEX · Moomoo' : 'Moomoo',
+        exchange,
         type: 'EQUITY',
         precision: 2,
         price: last?.close ?? null,
         tzOffset: isDaily ? 0 : nowOff,
         sessionOpen: null,
+        provider: 'moomoo',
+        calendar: inferCalendar({ exchange, exchangeTimezone: tz, instrumentType: 'EQUITY' }),
+        exchangeTimezone: tz,
+        sessionScope: inferSessionScope({ instrumentType: 'EQUITY', daily: isDaily, prepost: ext === 1 }),
+        adjustments: 'split+dividend',
+        lastBarStatus: last ? classifyBarStatus(last.utcTime, spacingSec, nowSec) : null,
+        retrievedAt: new Date(nowSec * 1000).toISOString().replace(/\.000Z$/, 'Z'),
       },
       bars,
     };

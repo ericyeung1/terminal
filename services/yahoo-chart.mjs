@@ -1,4 +1,11 @@
-import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory, spliceFreshTail } from '../lib/clean-bars.mjs';
+import { cleanSpikes, fixFxDailyCloses, fixFxIntradayBars, isStaleHistory } from '../lib/clean-bars.mjs';
+import {
+  assertChartBarSeconds,
+  classifyBarStatus,
+  inferCalendar,
+  inferSessionScope,
+  stitchBarSeries,
+} from '../lib/market-data-parity.mjs';
 import { parseTf, yahooPlan, aggregateSessions, sessionStart } from '../public/js/timeframes.js';
 import { offsetAt } from '../lib/tz.mjs';
 import { yahooGet } from '../providers/yahoo.mjs';
@@ -50,7 +57,7 @@ export function chartBucketUtc(tz, off) {
   };
 }
 
-export function normalizeChart(json, tfCfg) {
+export function normalizeChart(json, tfCfg, { nowSec = Math.floor(Date.now() / 1000) } = {}) {
   const res = json?.chart?.result?.[0];
   if (!res) throw Object.assign(new Error(json?.chart?.error?.description || 'No data'), { status: 404 });
 
@@ -65,9 +72,10 @@ export function normalizeChart(json, tfCfg) {
   for (let i = 0; i < ts.length; i++) {
     const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
     if (o == null || h == null || l == null || c == null) continue;
-    let t = ts[i] + offsetAt(tz, ts[i], off);
+    const utcSec = assertChartBarSeconds(ts[i]);
+    let t = utcSec + offsetAt(tz, utcSec, off);
     if (tfCfg.daily) t = Math.floor(t / DAY) * DAY;
-    bars.push({ time: t, utcTime: ts[i], open: o, high: h, low: l, close: c, volume: q.volume?.[i] ?? 0 });
+    bars.push({ time: t, utcTime: utcSec, open: o, high: h, low: l, close: c, volume: q.volume?.[i] ?? 0 });
   }
   bars.sort((a, b) => a.time - b.time);
 
@@ -120,22 +128,37 @@ export function normalizeChart(json, tfCfg) {
     bars = aggregateSessions(bars, tfCfg.aggregate, { anchor, utcAt: chartBucketUtc(tz, off) });
   }
 
+  const exchange = m.fullExchangeName || m.exchangeName || '';
+  const type = m.instrumentType || '';
+  const isCryptoOrFx = type === 'CRYPTOCURRENCY' || type === 'CURRENCY';
+  const adjustments = isCryptoOrFx ? 'none' : 'split';
+  const spacingSec = tfCfg.aggregate || tfCfg.spacing || (tfCfg.daily ? DAY : 60);
+  const lastBar = bars[bars.length - 1];
+  const lastBarStatus = lastBar ? classifyBarStatus(lastBar.utcTime ?? lastBar.time, spacingSec, nowSec) : null;
+
   const out = {
     meta: {
       symbol: m.symbol,
       name: m.longName || m.shortName || m.symbol,
       currency: m.currency || '',
-      exchange: m.fullExchangeName || m.exchangeName || '',
-      type: m.instrumentType || '',
+      exchange,
+      type,
       precision: Number.isInteger(m.priceHint) ? m.priceHint : 2,
       price: m.regularMarketPrice,
       tzOffset: off,
       sessionOpen: sess?.open ?? null, // seconds after midnight, chart time
+      provider: 'yahoo',
+      calendar: inferCalendar({ exchange, exchangeTimezone: tz, instrumentType: type }),
+      exchangeTimezone: tz || 'UTC',
+      sessionScope: inferSessionScope({ instrumentType: type, daily: !!tfCfg.daily, prepost: !!tfCfg.prepost }),
+      adjustments,
+      lastBarStatus,
+      retrievedAt: new Date(nowSec * 1000).toISOString().replace(/\.000Z$/, 'Z'),
     },
     bars,
   };
   // For downloaded history, not sent to the page (not enumerable, so JSON leaves them out).
-  Object.defineProperty(out, 'history', { value: { base, tz, off, type: m.instrumentType || '', currency: m.currency || '' } });
+  Object.defineProperty(out, 'history', { value: { base, tz, off, type, currency: m.currency || '' } });
   return out;
 }
 
@@ -188,7 +211,20 @@ async function freshenTail(symbol, cfg, json, out, prepost) {
     });
     const fresh = normalizeChart(await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${p}`, 60000), { ...cfg, prepost: prepost && !cfg.daily });
     if (!fresh.bars.length || fresh.bars[fresh.bars.length - 1].time <= last.time) return out;
-    return { ...out, bars: spliceFreshTail(out.bars, fresh.bars) };
+    const stitched = stitchBarSeries(
+      { provider: out.meta.provider || 'yahoo', adjustments: out.meta.adjustments || 'split', bars: out.bars },
+      { provider: fresh.meta.provider || 'yahoo', adjustments: fresh.meta.adjustments || 'split', bars: fresh.bars },
+    );
+    return {
+      ...out,
+      meta: {
+        ...out.meta,
+        adjustments: stitched.adjustments,
+        lastBarStatus: fresh.meta.lastBarStatus ?? out.meta.lastBarStatus,
+        retrievedAt: fresh.meta.retrievedAt ?? out.meta.retrievedAt,
+      },
+      bars: stitched.bars,
+    };
   } catch {
     return out; // the old copy is still better than nothing; the chart refuses to glue across the gap
   }

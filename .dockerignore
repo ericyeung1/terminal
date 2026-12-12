@@ -3,6 +3,9 @@ node_modules
 .github
 .aistudio
 .playwright-cli
+.env
+.env.*
+!.env.example
 _archive
 backups
 dist
@@ -10,6 +13,9 @@ release
 build-output
 test
 *.bak
+*.sqlite
+*.sqlite-*
+bun.lock
 apply-moomoo-*.mjs
 *.exe
 *.dmg

@@ -1,11 +1,16 @@
 // T05a Smart Money durable module tests: lifecycle/lease, dedupe/idempotency, persistence, scoping.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createSmartMoneyModule, CollectorLeaseUnavailableError, resolveSmartMoneyDbPath } from '../modules/smart-money/index.ts';
+import {
+  createSmartMoneyModule,
+  CollectorLeaseUnavailableError,
+  resolveSmartMoneyDbPath,
+  SMART_MONEY_PACKAGE_METADATA,
+} from '../modules/smart-money/index.ts';
 import { SqliteSmartMoneyStore } from '../modules/smart-money/adapters/sqlite-store.ts';
 import { SmartMoneyApplication } from '../modules/smart-money/application/service.ts';
 import { SmartMoneyCollector } from '../modules/smart-money/application/collector.ts';
@@ -322,3 +327,44 @@ test('T05a module HTTP surface mounts under /api/v1/modules/smart-money and requ
     tmp.cleanup();
   }
 });
+
+test('T05a exposes versioned package provenance, enforces pure domain/application boundaries, and keeps remote ownership off by default', async () => {
+  assert.equal(SMART_MONEY_PACKAGE_METADATA.name, '@wickline/smart-money-portable');
+  assert.match(SMART_MONEY_PACKAGE_METADATA.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(SMART_MONEY_PACKAGE_METADATA.provenance.transferMode, 'versioned-package');
+  assert.equal(SMART_MONEY_PACKAGE_METADATA.provenance.pureDomainBoundary, true);
+
+  // Verify zero forbidden framework/server/global-DB imports in portable domain & application layers.
+  const forbidden = /\bfrom\s+['"](?:react|react-dom|express|node:http|node:sqlite|.*server\.mjs|.*stratlab)/i;
+  for (const sub of ['domain', 'application']) {
+    const dir = path.resolve(import.meta.dirname, '..', 'modules', 'smart-money', sub);
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith('.ts')) continue;
+      const content = readFileSync(path.join(dir, file), 'utf8');
+      assert.doesNotMatch(content, forbidden, `modules/smart-money/${sub}/${file} must remain framework- and DB-independent`);
+    }
+  }
+
+  // On remote/production profiles, the collector does NOT flip ownership unless explicitly enabled.
+  const tmp = tempDb();
+  try {
+    const mod = createSmartMoneyModule({
+      env: { TERMINAL_PROFILE: 'remote', SMART_MONEY_DB_PATH: tmp.dbPath },
+      logger: NOOP_LOGGER,
+      sendJson() {},
+      principalFor: () => 'session:test',
+    });
+    const h = await mod.start();
+    try {
+      assert.equal(h.packageName, '@wickline/smart-money-portable');
+      assert.equal(h.ownershipMode, 'shadow');
+      assert.equal(h.staging.collectorEnabled, false);
+      assert.equal(h.collector.active, false);
+    } finally {
+      mod.stop();
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
+

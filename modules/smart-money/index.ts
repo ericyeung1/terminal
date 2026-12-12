@@ -1,6 +1,7 @@
 // Smart Money module composition root. Mounted through http/module-registry.ts under
 // /api/v1/modules/smart-money; T04 compatibility routes remain in services/smart-money-adapter.mjs.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -12,6 +13,32 @@ import { SmartMoneyApplication } from './application/service.ts';
 import { CollectorLeaseUnavailableError, SmartMoneyCollector, type FailedJobSummary } from './application/collector.ts';
 import type { Clock, Logger, Scheduler, SignalProvider, SmartMoneyStore } from './application/ports.ts';
 import { createSmartMoneyHttpRoutes, type SmartMoneyExportAuthorization, type SmartMoneyHttpContext } from './http/routes.ts';
+
+export interface SmartMoneyPackageMetadata {
+  name: string;
+  version: string;
+  provenance: {
+    sourceContract: string;
+    algorithmVersion: string;
+    snapshotSchemaVersion: number;
+    transferMode: string;
+    pureDomainBoundary: boolean;
+  };
+}
+
+const RAW_PACKAGE_MANIFEST = JSON.parse(
+  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+) as {
+  name: string;
+  version: string;
+  smartMoneyProvenance: SmartMoneyPackageMetadata['provenance'];
+};
+
+export const SMART_MONEY_PACKAGE_METADATA: Readonly<SmartMoneyPackageMetadata> = Object.freeze({
+  name: RAW_PACKAGE_MANIFEST.name,
+  version: RAW_PACKAGE_MANIFEST.version,
+  provenance: Object.freeze({ ...RAW_PACKAGE_MANIFEST.smartMoneyProvenance }),
+});
 
 export interface SmartMoneyModuleOptions {
   env?: Record<string, string | undefined>;
@@ -33,6 +60,9 @@ export interface SmartMoneyModuleStartOptions {
 
 export interface SmartMoneyHealth {
   module: 'smart-money';
+  packageName: string;
+  packageVersion: string;
+  ownershipMode: 'shadow' | 'terminal-owned';
   lifecycle: 'running' | 'stopped';
   algorithmVersion: string;
   collector: {
@@ -102,10 +132,17 @@ export function createSmartMoneyModule(options: SmartMoneyModuleOptions) {
   const intervalMs = intEnv(env, 'SMART_MONEY_COLLECTOR_INTERVAL_MS', 5000, 1000, 300000);
   const staleAfterMs = intEnv(env, 'SMART_MONEY_STALE_MS', 120000, 5000, 86400000);
   const tenantId = String(env.SMART_MONEY_COLLECTOR_TENANT || 'default').trim().slice(0, 96) || 'default';
-  // Staging gate: the collector never takes production ownership unless explicitly enabled.
-  // Defaults to enabled for backwards-compatible local/staging runs; production rollout must set
-  // SMART_MONEY_COLLECTOR_ENABLED explicitly after the T06 maintenance window.
-  const collectorEnabled = !/^(0|false|no|off)$/i.test(String(env.SMART_MONEY_COLLECTOR_ENABLED ?? 'true').trim());
+  const profile = String(env.TERMINAL_PROFILE || 'local').trim().toLowerCase();
+  // Staging/production ownership gate: on remote/production profiles, the collector stays disabled
+  // unless SMART_MONEY_COLLECTOR_ENABLED is explicitly enabled after a human-approved T06 cutover.
+  const rawCollectorEnabled = env.SMART_MONEY_COLLECTOR_ENABLED;
+  const collectorEnabled = rawCollectorEnabled === undefined
+    ? profile !== 'remote'
+    : !/^(0|false|no|off)$/i.test(String(rawCollectorEnabled).trim());
+  const ownershipMode: 'shadow' | 'terminal-owned' =
+    String(env.SMART_MONEY_OWNERSHIP_MODE || 'shadow').trim().toLowerCase() === 'terminal-owned'
+      ? 'terminal-owned'
+      : 'shadow';
   const retentionDays = intEnv(env, 'SMART_MONEY_RETENTION_DAYS', 30, 0, 3650);
   const retentionMs = retentionDays > 0 ? retentionDays * 24 * 60 * 60 * 1000 : 0;
   const providerLive = Boolean(provider && provider.sourceId !== 'smart-money-null');
@@ -162,6 +199,9 @@ export function createSmartMoneyModule(options: SmartMoneyModuleOptions) {
     };
     return {
       module: 'smart-money',
+      packageName: SMART_MONEY_PACKAGE_METADATA.name,
+      packageVersion: SMART_MONEY_PACKAGE_METADATA.version,
+      ownershipMode,
       lifecycle: running ? 'running' : 'stopped',
       algorithmVersion: SMART_MONEY_ALGORITHM_VERSION,
       collector: collectorHealth,

@@ -458,6 +458,13 @@ export class SqliteSmartMoneyStore implements SmartMoneyStore {
     `).run(nowMs, tenantId, idempotencyKey);
   }
 
+  listAlertDeliveries(tenantId: string): AlertDeliveryRecord[] {
+    const rows = this.stmt(
+      'SELECT * FROM smart_money_alert_deliveries WHERE tenant_id = ? ORDER BY idempotency_key ASC',
+    ).all(tenantId) as Row[];
+    return rows.map((row) => this.alertFromRow(row));
+  }
+
   countAlerts(tenantId: string): number {
     const row = this.stmt(
       'SELECT COUNT(*) AS n FROM smart_money_alert_deliveries WHERE tenant_id = ?',
