@@ -49,6 +49,8 @@ import {
   verifyBearerToken,
   timingSafeEqualStr,
   evaluateRequestAuth,
+  authorizeScopedRequest,
+  SMART_MONEY_SNAPSHOT_SCOPE,
 } from './http/security.ts';
 import { readJson } from './http/request-context.mjs';
 import { logger } from './observability/logger.mjs';
@@ -360,6 +362,47 @@ const handleDebug = createDebugRoutes({ logger, sendJson: sendPrivateJson });
 import { createAiRoutes } from './services/ai-routes.mjs';
 const handleAi = createAiRoutes({ logger, sendJson: sendPrivateJson });
 
+import { createSmartMoneyRoutes } from './services/smart-money-adapter.mjs';
+function terminalPrincipal(req) {
+  const configuredToken = String(process.env.TERMINAL_API_TOKEN || '').trim();
+  if (verifyBearerToken(req, configuredToken)) return 'service:bearer';
+  const cookies = parseCookies(req.headers.cookie);
+  const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], getSessionSecret());
+  if (sess.ok && sess.sessionId) {
+    const digest = crypto.createHash('sha256').update(String(sess.sessionId)).digest('hex').slice(0, 16);
+    return `session:${digest}`;
+  }
+  return null;
+}
+const handleSmartMoney = createSmartMoneyRoutes({
+  env: process.env,
+  logger,
+  sendJson: sendPrivateJson,
+  principalFor: terminalPrincipal,
+});
+
+import { createSmartMoneyModule } from './modules/smart-money/index.ts';
+const parseExportScopes = () => {
+  const configured = process.env.SMART_MONEY_EXPORT_SCOPES;
+  if (configured === undefined) return [SMART_MONEY_SNAPSHOT_SCOPE];
+  return String(configured).split(',').map((scope) => scope.trim()).filter(Boolean);
+};
+const smartMoneyModule = createSmartMoneyModule({
+  env: process.env,
+  logger,
+  sendJson: sendPrivateJson,
+  principalFor: terminalPrincipal,
+  authorizeExport: (req) => authorizeScopedRequest(req, {
+    requiredScope: SMART_MONEY_SNAPSHOT_SCOPE,
+    configuredToken: process.env.TERMINAL_API_TOKEN,
+    sessionSecret: getSessionSecret(),
+    allowedOrigins: getAllowedOrigins(),
+    serviceScopes: parseExportScopes(),
+    userScopes: [SMART_MONEY_SNAPSHOT_SCOPE],
+  }),
+});
+registerModule(smartMoneyModule.definition);
+
 import { createLogoRoutes } from './services/logo-routes.mjs';
 const handleLogo = createLogoRoutes({ sendJson });
 
@@ -485,6 +528,12 @@ const routeRegistry = createRouteRegistry([
   { id: 'history-download', pattern: '/api/history/download', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
   { id: 'history-cancel', pattern: '/api/history/cancel', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
   { id: 'history-delete', pattern: '/api/history/delete', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
+
+  // Smart Money (temporary read-only StratLab adapter; all private, no wildcard CORS)
+  { id: 'smart-money-wallets', pattern: '/api/smart-money/wallets', methods: ['GET'], securityClass: 'private-read', handler: handleSmartMoney },
+  { id: 'smart-money-signals', pattern: '/api/smart-money/signals', methods: ['GET'], securityClass: 'private-read', handler: handleSmartMoney },
+  { id: 'smart-money-flow', pattern: '/api/smart-money/flow', methods: ['GET'], securityClass: 'private-read', handler: handleSmartMoney },
+  { id: 'smart-money-ranking', pattern: '/api/smart-money/rankings', methods: ['GET'], securityClass: 'private-read', handler: handleSmartMoney },
 
   // Public market data, streams, logos & community library
   { id: 'logo', pattern: '/api/logo/*', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleLogo(url, res) },
@@ -708,16 +757,35 @@ async function routeRequest(req, res) {
  * Starts the server (also used by the desktop app). Resolves with the port it listens on.
  * dataDir: where downloaded history is kept (none: no downloaded history).
  */
-export { PAGE_CSP, chartBucketUtc, moduleRegistry, registerModule, routeRegistry };
+export { PAGE_CSP, chartBucketUtc, moduleRegistry, registerModule, routeRegistry, smartMoneyModule };
 
-export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
+export function startServer({ port = PORT, host = HOST, dataDir = null, smartMoney = false } = {}) {
   validateStartupConfig(process.env, host);
   ensureCryptocap(dataDir);
   ensureHistory(dataDir);
   return new Promise((resolve, reject) => {
     const server = http.createServer(handleRequest);
     server.once('error', reject);
-    server.listen(port, host, () => resolve({ server, port: server.address().port }));
+    server.listen(port, host, async () => {
+      let retryTimer = null;
+      const tryStartSmartMoney = async () => {
+        try {
+          await smartMoneyModule.start({ dataDir });
+        } catch (error) {
+          logger.error('smart money module failed to start', { error: error instanceof Error ? error.message : String(error) });
+          retryTimer = setTimeout(() => { void tryStartSmartMoney(); }, 2000);
+          retryTimer.unref?.();
+        }
+      };
+      if (smartMoney) {
+        await tryStartSmartMoney();
+        server.once('close', () => {
+          if (retryTimer) clearTimeout(retryTimer);
+          try { smartMoneyModule.stop(); } catch { /* already stopped */ }
+        });
+      }
+      resolve({ server, port: server.address().port });
+    });
   });
 }
 
@@ -729,6 +797,12 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     await setServerProxy(proxy.url);
     console.log(`Connecting through the proxy ${proxy.url.replace(/\/\/[^@/]*@/, '//')}`);
   }
-  const { port } = await startServer({ dataDir: process.env.WICKLINE_DATA_DIR || path.join(os.homedir(), '.wickline') });
+  const { port } = await startServer({ dataDir: process.env.WICKLINE_DATA_DIR || path.join(os.homedir(), '.wickline'), smartMoney: true });
   console.log(`Wickline running at http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${port}`);
+  const shutdown = () => {
+    try { smartMoneyModule.stop(); } catch { /* already stopped */ }
+    process.exit(0);
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }

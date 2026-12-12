@@ -50,6 +50,7 @@ import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
 import { Screener } from './screener.js';
+import { SmartMoneyPanel } from './smart-money.js';
 import { NewsPanel } from './news.js';
 import { TradingPanel } from './trading.js';
 import { MultiReplayController, barUtcBounds } from './multi-replay.js';
@@ -1656,6 +1657,21 @@ const screener = new Screener({
   getActiveSymbol: () => activeView?.state.symbol.replace(/^(YAHOO|MOOMOO):(?:US\.)?/i, ''),
 });
 $('#sc-btn').addEventListener('click', () => screener.toggle());
+
+// Smart Money: read-only StratLab panels; clicking a signal targets its instrumentId on the chart.
+const smartMoney = new SmartMoneyPanel({
+  onPick: (symbol) => activeView?.setSymbol(symbol),
+  getActiveSymbol: () => activeView?.state.symbol,
+  baseUrl: () => stratLabBaseUrl,
+  onSignal: (marker) => {
+    if (!activeView) return;
+    activeView.setExternalMarkers('smart-money', [marker]);
+    if (Number.isFinite(marker.time)) activeView.setReplayTimestamp(marker.time);
+    activeSignalMarker = marker;
+    renderResearchContextBar();
+  },
+});
+$('#sm-btn').addEventListener('click', () => smartMoney.toggle());
 
 // Stock heatmap: tiles open on the active chart.
 const heatmap = new HeatmapPanel({ onPick: (full) => activeView?.setSymbol(full) });
