@@ -32,13 +32,25 @@ import { alpacaSymbol, alpacaBars, inUsSession, isBinanceProvider } from './lib/
 import os from 'node:os';
 import { sendJson } from './http/respond.mjs';
 import { createModuleRegistry } from './http/module-registry.ts';
+import { createRouteRegistry } from './http/route-registry.ts';
 import {
+  SESSION_COOKIE_NAME,
   parseOriginAllowlist,
+  parseTrustedProxies,
   normalizeApiPath,
-  isPrivateRoute,
   resolvePrivateCorsOrigin,
-  checkApiToken,
+  getDeploymentProfile,
+  validateStartupConfig,
+  parseCookies,
+  mintSession,
+  clearSessionCookieHeader,
+  deriveCsrfToken,
+  verifySessionToken,
+  verifyBearerToken,
+  timingSafeEqualStr,
+  evaluateRequestAuth,
 } from './http/security.ts';
+import { readJson } from './http/request-context.mjs';
 import { logger } from './observability/logger.mjs';
 import { metrics } from './observability/metrics.mjs';
 import { requestContext, finishRequestLogging } from './observability/request-logging.mjs';
@@ -258,8 +270,22 @@ const { streamer, handleStream } = createYahooStream({ onServerProxyChange, CORS
 const moduleRegistry = createModuleRegistry();
 const registerModule = (def) => moduleRegistry.registerModule(def);
 
+// Ephemeral per-process signing secret unless TERMINAL_SESSION_SECRET is configured.
+// Never exposed to browser HTML/JS.
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
+const getSessionSecret = () => {
+  const configured = String(process.env.TERMINAL_SESSION_SECRET || '').trim();
+  return configured ? crypto.createHash('sha256').update(configured).digest() : EPHEMERAL_SESSION_SECRET;
+};
+const isSecureCookieMode = (req) => {
+  if (process.env.TERMINAL_SECURE_INGRESS === '1' || process.env.TERMINAL_SECURE_INGRESS === 'true') return true;
+  if (String(process.env.PUBLIC_ORIGIN || '').trim().toLowerCase().startsWith('https://')) return true;
+  return Boolean(req?.socket?.encrypted);
+};
+
 const getAllowedOrigins = () => parseOriginAllowlist(process.env.ALLOWED_ORIGINS);
 const getEmbedAllowedOrigins = () => parseOriginAllowlist(process.env.EMBED_ALLOWED_ORIGINS);
+const getTrustedProxies = () => parseTrustedProxies(process.env.TRUSTED_PROXIES);
 const sendPrivateJson = (res, status, body) => sendJson(res, status, body, { origin: res._privateOrigin ?? null });
 
 import { createMoomooOAuthRoutes } from './services/moomoo-oauth-routes.mjs';
@@ -329,60 +355,155 @@ import { createYahooToolsRoutes } from './services/yahoo-tools-routes.mjs';
 const handleYahooTools = createYahooToolsRoutes({ yahooScreener, yahooSearch, sendJson });
 
 import { createDebugRoutes } from './services/debug-routes.mjs';
-const handleDebug = createDebugRoutes({ logger, sendJson });
+const handleDebug = createDebugRoutes({ logger, sendJson: sendPrivateJson });
 
 import { createAiRoutes } from './services/ai-routes.mjs';
-const handleAi = createAiRoutes({ sendJson });
+const handleAi = createAiRoutes({ logger, sendJson: sendPrivateJson });
 
 import { createLogoRoutes } from './services/logo-routes.mjs';
 const handleLogo = createLogoRoutes({ sendJson });
 
-async function handleApi(url, req, res) {
-  const p = url.searchParams;
+async function handleSession(_url, req, res) {
+  const secret = getSessionSecret();
+  const configuredToken = String(process.env.TERMINAL_API_TOKEN || '').trim();
+  const profile = getDeploymentProfile(process.env);
+  const secure = isSecureCookieMode(req);
 
-  if (url.pathname.startsWith('/api/moomoo-oauth/') || url.pathname === '/api/moomoo/oauth/callback') {
-    return handleMoomooOAuth(url, req, res);
-  }
-
-  if (url.pathname === '/api/health') return handleHealth(res);
-  if (url.pathname === '/api/test/connection') return handleTestConnection(res);
-  if (url.pathname === '/api/debug/routes') return handleDebug(url, res);
-  if (url.pathname.startsWith('/api/history/')) return handleHistory(url, req, res);
-  if (url.pathname.startsWith('/api/logo/')) return handleLogo(url, res);
-  if (url.pathname.startsWith('/api/ai/')) {
-    if (await handleAi(url, req, res)) return;
-    return sendJson(res, 404, { error: 'Not found' });
-  }
-  if (url.pathname === '/api/yahoo/stream') return handleStream(url, req, res);
-  try {
-    if (await handleUniverse(url, res)) return;
-    if (await handleMarketData(url, res)) return;
-    if (await handleScreenerHeatmap(url, res)) return;
-    if (await handleOptions(url, res)) return;
-    if (await handleNewsCalendar(url, res)) return;
-    if (await handleCryptocap(url, res)) return;
-    if (url.pathname.startsWith('/api/community/')) {
-      const rel = url.pathname.slice('/api/community/'.length);
-      if (!isCommunityPath(rel)) return sendJson(res, 404, { error: 'Not found' });
-      const { body } = await communityFile(rel);
-      res.writeHead(200, {
-        // Script code is served as plain text: the app runs it only in its sandboxed worker.
-        'Content-Type': rel.endsWith('.json') ? MIME['.json'] : 'text/plain; charset=utf-8',
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-store',
-        ...CORS,
-      });
-      res.end(body);
-      return;
+  if (req.method === 'GET') {
+    if (verifyBearerToken(req, configuredToken)) {
+      return sendPrivateJson(res, 200, { authenticated: true, authType: 'bearer', profile });
     }
-    if (await handleYahooTools(url, res)) return;
-    if (await moduleRegistry.dispatch(url, req, res)) return;
-    return sendJson(res, 404, { error: 'Not found' });
-  } catch (e) {
-    logger.error({ component: 'wickline', message: 'request failed', path: url.pathname, error: e.message || String(e) });
-    return sendJson(res, e.status || 502, { error: e.message || String(e) });
+    const cookies = parseCookies(req.headers.cookie);
+    const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], secret);
+    if (sess.ok && sess.sessionId) {
+      return sendPrivateJson(res, 200, {
+        authenticated: true,
+        authType: 'session',
+        profile,
+        csrfToken: deriveCsrfToken(sess.sessionId, secret),
+      });
+    }
+    return sendPrivateJson(res, 200, { authenticated: false, profile });
   }
+
+  if (req.method === 'POST') {
+    if (configuredToken || profile === 'remote') {
+      let authorized = verifyBearerToken(req, configuredToken);
+      if (!authorized && String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+        try {
+          const body = await readJson(req, 4096);
+          if (typeof body?.token === 'string' && configuredToken && timingSafeEqualStr(body.token.trim(), configuredToken)) {
+            authorized = true;
+          }
+        } catch (e) {
+          return sendPrivateJson(res, e.status || 400, { error: e.message || 'Invalid session payload' });
+        }
+      }
+      if (!authorized) {
+        res.setHeader('WWW-Authenticate', 'Bearer realm="wickline"');
+        return sendPrivateJson(res, 401, { error: 'Valid API token required to create session.' });
+      }
+    } else {
+      // Local profile without API token: require same-origin Origin or explicit X-Wickline header.
+      const allowedOrigin = resolvePrivateCorsOrigin(req, getAllowedOrigins());
+      if (!allowedOrigin && req.headers['x-wickline'] !== '1') {
+        return sendPrivateJson(res, 403, { error: 'Same-origin request required to start a local session.' });
+      }
+    }
+
+    const created = mintSession(secret, { secure });
+    res.setHeader('Set-Cookie', created.cookieHeader);
+    return sendPrivateJson(res, 200, {
+      authenticated: true,
+      authType: 'session',
+      profile,
+      csrfToken: created.csrfToken,
+    });
+  }
+
+  if (req.method === 'DELETE') {
+    res.setHeader('Set-Cookie', clearSessionCookieHeader({ secure }));
+    return sendPrivateJson(res, 200, { authenticated: false });
+  }
+
+  return false;
 }
+
+async function handleCommunity(url, _req, res) {
+  const rel = url.pathname.slice('/api/community/'.length);
+  if (!isCommunityPath(rel)) return sendJson(res, 404, { error: 'Not found' });
+  const { body } = await communityFile(rel);
+  res.writeHead(200, {
+    // Script code is served as plain text: the app runs it only in its sandboxed worker.
+    'Content-Type': rel.endsWith('.json') ? MIME['.json'] : 'text/plain; charset=utf-8',
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+    ...CORS,
+  });
+  res.end(body);
+  return true;
+}
+
+// Single source of truth for API dispatch, allowed HTTP methods, 405+Allow, and security classes.
+const routeRegistry = createRouteRegistry([
+  // System & session
+  { id: 'health', pattern: '/api/health', methods: ['GET'], securityClass: 'public-market', handler: (_u, _req, res) => handleHealth(res) },
+  { id: 'test-connection', pattern: '/api/test/connection', methods: ['GET'], securityClass: 'public-market', handler: (_u, _req, res) => handleTestConnection(res) },
+  { id: 'session', pattern: '/api/session', methods: ['GET', 'POST', 'DELETE'], securityClass: 'session', handler: handleSession },
+  {
+    id: 'debug-routes',
+    pattern: '/api/debug/routes',
+    methods: ['GET'],
+    securityClass: 'debug',
+    enabled: () => process.env.ENABLE_DEBUG_ROUTES === '1',
+    handler: (url, _req, res) => handleDebug(url, res),
+  },
+
+  // Moomoo OAuth (preserve OAuth callback, stream, and routing behavior)
+  { id: 'moomoo-callback-legacy', pattern: '/api/moomoo/oauth/callback', methods: ['GET'], securityClass: 'oauth-callback', handler: handleMoomooOAuth },
+  { id: 'moomoo-callback', pattern: '/api/moomoo-oauth/callback', methods: ['GET'], securityClass: 'oauth-callback', handler: handleMoomooOAuth },
+  { id: 'moomoo-login', pattern: '/api/moomoo-oauth/login', methods: ['GET'], securityClass: 'oauth-callback', handler: handleMoomooOAuth },
+  { id: 'moomoo-status', pattern: '/api/moomoo-oauth/status', methods: ['GET'], securityClass: 'private-read', handler: handleMoomooOAuth },
+  { id: 'moomoo-test', pattern: '/api/moomoo-oauth/test', methods: ['GET'], securityClass: 'private-read', handler: handleMoomooOAuth },
+  { id: 'moomoo-search', pattern: '/api/moomoo-oauth/search', methods: ['GET'], securityClass: 'private-read', handler: handleMoomooOAuth },
+  { id: 'moomoo-chart', pattern: '/api/moomoo-oauth/chart', methods: ['GET'], securityClass: 'private-read', handler: handleMoomooOAuth },
+  { id: 'moomoo-older', pattern: '/api/moomoo-oauth/older', methods: ['GET'], securityClass: 'private-read', handler: handleMoomooOAuth },
+  { id: 'moomoo-stream', pattern: '/api/moomoo-oauth/stream', methods: ['GET'], securityClass: 'private-read', handler: handleMoomooOAuth },
+  { id: 'moomoo-logout', pattern: '/api/moomoo-oauth/logout', methods: ['POST'], securityClass: 'private-mutation', handler: handleMoomooOAuth },
+
+  // AI routes (all private; no wildcard CORS)
+  { id: 'ai-providers', pattern: '/api/ai/providers', methods: ['GET'], securityClass: 'private-read', handler: handleAi },
+  { id: 'ai-chat', pattern: '/api/ai/chat', methods: ['POST'], securityClass: 'private-mutation', handler: handleAi },
+  { id: 'ai-key', pattern: '/api/ai/key', methods: ['PUT', 'DELETE'], securityClass: 'private-mutation', handler: handleAi },
+
+  // Downloaded history routes (private)
+  { id: 'history-read', pattern: '/api/history/status', methods: ['GET'], securityClass: 'private-read', handler: handleHistory },
+  { id: 'history-bars', pattern: '/api/history/bars', methods: ['GET'], securityClass: 'private-read', handler: handleHistory },
+  { id: 'history-older', pattern: '/api/history/older', methods: ['GET'], securityClass: 'private-read', handler: handleHistory },
+  { id: 'history-settings', pattern: '/api/history/settings', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
+  { id: 'history-prefetch', pattern: '/api/history/prefetch', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
+  { id: 'history-download', pattern: '/api/history/download', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
+  { id: 'history-cancel', pattern: '/api/history/cancel', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
+  { id: 'history-delete', pattern: '/api/history/delete', methods: ['POST'], securityClass: 'private-mutation', handler: handleHistory },
+
+  // Public market data, streams, logos & community library
+  { id: 'logo', pattern: '/api/logo/*', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleLogo(url, res) },
+  { id: 'yahoo-stream', pattern: '/api/yahoo/stream', methods: ['GET'], securityClass: 'public-market', handler: handleStream },
+  { id: 'universe-stocks', pattern: '/api/universe/us-stocks', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleUniverse(url, res) },
+  { id: 'universe-etfs', pattern: '/api/universe/us-etfs', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleUniverse(url, res) },
+  { id: 'yahoo-chart', pattern: '/api/yahoo/chart', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleMarketData(url, res) },
+  { id: 'yahoo-quotes', pattern: '/api/yahoo/quotes', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleMarketData(url, res) },
+  { id: 'screener', pattern: '/api/screener', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleScreenerHeatmap(url, res) },
+  { id: 'heatmap', pattern: '/api/heatmap', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleScreenerHeatmap(url, res) },
+  { id: 'options', pattern: '/api/options', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleOptions(url, res) },
+  { id: 'news', pattern: '/api/news', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleNewsCalendar(url, res) },
+  { id: 'calendar', pattern: '/api/calendar', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleNewsCalendar(url, res) },
+  { id: 'fearandgreed', pattern: '/api/fearandgreed', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleNewsCalendar(url, res) },
+  { id: 'cryptocap', pattern: '/api/cryptocap', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleCryptocap(url, res) },
+  { id: 'community', pattern: '/api/community/*', methods: ['GET'], securityClass: 'public-market', handler: handleCommunity },
+  { id: 'yahoo-screener', pattern: '/api/yahoo/screener', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleYahooTools(url, res) },
+  { id: 'yahoo-search', pattern: '/api/yahoo/search', methods: ['GET'], securityClass: 'public-market', handler: (url, _req, res) => handleYahooTools(url, res) },
+], moduleRegistry);
 
 const COMPRESSIBLE_TYPES = new Set([
   'text/html', 'text/css', 'text/javascript', 'application/javascript',
@@ -439,6 +560,7 @@ async function serveFile(filePath, res, req) {
 // Nothing a request does may stop the server: in the desktop app it runs inside the app itself.
 async function handleRequest(req, res) {
   const context = requestContext(req);
+  req._requestId = context.requestId;
   try {
     await routeRequest(req, res);
     finishRequestLogging(context, res);
@@ -455,49 +577,128 @@ async function routeRequest(req, res) {
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
 
-  // Support both /api/* (unversioned) and /api/v1/* (versioned aliases).
+  // Support both /api/* (unversioned) and /api/v1/* (versioned aliases) via single routeRegistry.
   if (url.pathname.startsWith('/api/')) {
     const normalized = normalizeApiPath(url.pathname);
     if (normalized.versioned) url.pathname = normalized.pathname;
 
-    const priv = isPrivateRoute(url.pathname, req.method || 'GET');
-    const allowedOrigin = priv ? resolvePrivateCorsOrigin(req, getAllowedOrigins()) : '*';
-    res._privateOrigin = priv ? allowedOrigin : null;
+    const method = (req.method || 'GET').toUpperCase();
+    const resolved = routeRegistry.resolve(url.pathname, method);
+    const allowedOrigins = getAllowedOrigins();
 
-    if (req.method === 'OPTIONS') {
+    if (resolved.status === 'not_found') {
+      if (method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Wickline, X-CSRF-Token',
+          'Access-Control-Max-Age': '600',
+        });
+        return res.end();
+      }
+      return sendJson(res, 404, { error: 'Not found' }, { origin: null });
+    }
+
+    const isPublic = resolved.securityClass === 'public-market';
+    const corsOrigin = isPublic ? '*' : resolvePrivateCorsOrigin(req, allowedOrigins);
+    res._privateOrigin = isPublic ? null : corsOrigin;
+    const allowList = [...new Set([...resolved.allowedMethods, 'OPTIONS'])].join(', ');
+
+    if (method === 'OPTIONS') {
       const headers = {
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        Allow: allowList,
+        'Access-Control-Allow-Methods': allowList,
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Wickline, X-CSRF-Token',
         'Access-Control-Max-Age': '600',
       };
-      if (allowedOrigin) headers['Access-Control-Allow-Origin'] = allowedOrigin;
-      if (priv && allowedOrigin) headers.Vary = 'Origin';
+      if (corsOrigin) {
+        headers['Access-Control-Allow-Origin'] = corsOrigin;
+        if (!isPublic) headers.Vary = 'Origin';
+      }
       res.writeHead(204, headers);
       return res.end();
     }
 
-    const tokenCheck = checkApiToken(req, process.env.TERMINAL_API_TOKEN);
-    if (!tokenCheck.ok) {
-      res.writeHead(401, {
-        'Content-Type': 'application/json; charset=utf-8',
+    if (resolved.status === 'method_not_allowed') {
+      const headers = {
+        Allow: allowList,
+        'Content-Type': MIME['.json'],
         'Cache-Control': 'no-store',
-        'WWW-Authenticate': 'Bearer realm="wickline"',
-      });
-      res.end(JSON.stringify({ error: tokenCheck.reason || 'Unauthorized' }));
+      };
+      if (corsOrigin) {
+        headers['Access-Control-Allow-Origin'] = corsOrigin;
+        if (!isPublic) headers.Vary = 'Origin';
+      }
+      res.writeHead(405, headers);
+      return res.end(JSON.stringify({ error: 'Method not allowed', allowed: resolved.allowedMethods }));
+    }
+
+    // Unified authentication & Origin/CSRF enforcement (CORS is never the sole access control).
+    const auth = evaluateRequestAuth(req, {
+      securityClass: resolved.securityClass,
+      configuredToken: process.env.TERMINAL_API_TOKEN,
+      sessionSecret: getSessionSecret(),
+      allowedOrigins,
+      trustedProxies: getTrustedProxies(),
+      profile: getDeploymentProfile(process.env),
+    });
+
+    if (!auth.ok) {
+      const status = auth.status || 401;
+      const headers = {
+        'Content-Type': MIME['.json'],
+        'Cache-Control': 'no-store',
+      };
+      if (status === 401) headers['WWW-Authenticate'] = 'Bearer realm="wickline"';
+      if (corsOrigin) {
+        headers['Access-Control-Allow-Origin'] = corsOrigin;
+        if (!isPublic) headers.Vary = 'Origin';
+      }
+      res.writeHead(status, headers);
+      return res.end(JSON.stringify({ error: auth.reason || 'Unauthorized' }));
+    }
+
+    // Ensure private/module handlers inherit explicit allowlisted CORS origin (never wildcard `*`).
+    if (!isPublic && corsOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', corsOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+
+    try {
+      const handled = await resolved.handler(url, req, res);
+      if (handled === false && !res.headersSent) {
+        return sendJson(res, 404, { error: 'Not found' }, { origin: isPublic ? '*' : corsOrigin });
+      }
       return;
+    } catch (e) {
+      logger.error('request failed', { path: url.pathname, error: e.message || String(e) });
+      return sendJson(res, e.status || 502, { error: e.message || String(e) }, { origin: isPublic ? '*' : corsOrigin });
     }
   }
 
-  const historyPost = req.method === 'POST' && url.pathname.startsWith('/api/history/');
-  const moomooLogoutPost = req.method === 'POST' && url.pathname === '/api/moomoo-oauth/logout';
-  const aiPost = (req.method === 'POST' && url.pathname === '/api/ai/chat')
-    || ((req.method === 'PUT' || req.method === 'DELETE') && url.pathname === '/api/ai/key');
-  const isModuleRoute = url.pathname.startsWith('/api/modules/');
-  if (req.method !== 'GET' && !historyPost && !moomooLogoutPost && !aiPost && !isModuleRoute) { res.writeHead(405); return res.end(); }
-  if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' });
+    return res.end();
+  }
+
+  // Canonical HTML entry points ('/' and '/workspace') serve index.html.
+  // In local profile without TERMINAL_API_TOKEN, issue an HttpOnly signed session cookie
+  // so browser UI calls authenticate without embedding any permanent token in HTML/JS.
+  const isAppEntry = url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/workspace';
+  if (isAppEntry && getDeploymentProfile(process.env) === 'local' && !String(process.env.TERMINAL_API_TOKEN || '').trim()) {
+    const secret = getSessionSecret();
+    const cookies = parseCookies(req.headers.cookie);
+    if (!verifySessionToken(cookies[SESSION_COOKIE_NAME], secret).ok) {
+      const created = mintSession(secret, { secure: isSecureCookieMode(req) });
+      res.setHeader('Set-Cookie', created.cookieHeader);
+    }
+  }
 
   let rel;
-  try { rel = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname); } catch { return sendJson(res, 400, { error: 'Bad path' }); }
+  try {
+    rel = decodeURIComponent(url.pathname === '/' || url.pathname === '/workspace' ? '/index.html' : url.pathname);
+  } catch {
+    return sendJson(res, 400, { error: 'Bad path' });
+  }
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!filePath.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
   return serveFile(filePath, res, req);
@@ -507,9 +708,10 @@ async function routeRequest(req, res) {
  * Starts the server (also used by the desktop app). Resolves with the port it listens on.
  * dataDir: where downloaded history is kept (none: no downloaded history).
  */
-export { PAGE_CSP, chartBucketUtc, moduleRegistry, registerModule };
+export { PAGE_CSP, chartBucketUtc, moduleRegistry, registerModule, routeRegistry };
 
 export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
+  validateStartupConfig(process.env, host);
   ensureCryptocap(dataDir);
   ensureHistory(dataDir);
   return new Promise((resolve, reject) => {

@@ -936,6 +936,13 @@ export class ChartView {
       if (real || !param.point) this.hooks.onCrosshair?.(this, param);
     });
 
+    this.chart.subscribeClick((param) => {
+      if (this.rebuilding || !param?.time || !this.resolvedExternalMarkers?.length) return;
+      const clickedTime = Number(param.time);
+      const hit = this.resolvedExternalMarkers.find((entry) => entry.barTime === clickedTime);
+      if (hit) this.hooks.onMarkerClick?.(hit.marker, this);
+    });
+
     this.q('.ext-toggle')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleExtendedHours(); });
     this.q('.lg-sess')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleExtendedHours(); });
     this.q('.goto-btn')?.addEventListener('click', (e) => { e.stopPropagation(); this.toggleGoToDate(); });
@@ -2203,6 +2210,15 @@ export class ChartView {
       this.renderAll(true);
       this.updateTitle();
       this.applyAlertLines();
+      this.applyExternalMarkers();
+      if (this.pendingReplayTime != null) {
+        const queued = this.pendingReplayTime;
+        this.pendingReplayTime = null;
+        const rpRes = this.setReplayTimestamp(queued);
+        this.hooks.onReplayTimestampApplied?.(this, rpRes);
+      }
+      this.el.dataset.symbol = this.state.symbol || '';
+      this.el.dataset.tf = this.state.tf || '';
       this.setExtended(null); this.rthLive = null; // a new symbol starts without an extended-hours price
       if (!this.replay && isUsSessionSymbol(this.state.symbol)) {
         const cleanSym = String(this.state.symbol || '').split(':').pop().replace(/^US\./i, '');
@@ -3189,22 +3205,43 @@ export class ChartView {
     this.applyExternalMarkers();
   }
 
+  getExternalMarkers() {
+    return (this.resolvedExternalMarkers || []).map((entry) => ({ ...entry.marker, barTime: entry.barTime }));
+  }
+
+  selectExternalMarker(markerId) {
+    if (!this.resolvedExternalMarkers?.length) return null;
+    const hit = markerId
+      ? this.resolvedExternalMarkers.find((entry) => entry.marker.id === markerId)
+      : this.resolvedExternalMarkers[0];
+    if (!hit) return null;
+    this.hooks.onMarkerClick?.(hit.marker, this);
+    return hit.marker;
+  }
+
   applyExternalMarkers() {
     if (!this.main || !this.externalMarkersBySource) return;
     const all = [];
-    for (const items of this.externalMarkersBySource.values()) {
-      for (const m of items) all.push(m);
+    for (const [src, items] of this.externalMarkersBySource.entries()) {
+      for (const m of items) all.push({ ...m, source: m.source || src });
     }
-    if (!all.length && !this.externalMarkersApi) return;
+    if (!all.length) {
+      this.resolvedExternalMarkers = [];
+      this.el.dataset.extMarkers = '0';
+      if (this.externalMarkersApi) this.externalMarkersApi.setMarkers([]);
+      return;
+    }
     if (!this.externalMarkersApi) this.externalMarkersApi = LWC.createSeriesMarkers(this.main, []);
     const tz = this.meta?.tzOffset || 0;
     const resolved = [];
+    const resolvedMeta = [];
     for (const m of all) {
       if (m.time == null) continue;
       let time = m.time;
       if (this.bars?.length) {
         const idx = this.indexAtOrBefore(m.time + tz);
         if (idx >= 0) time = this.bars[idx].time;
+        else time = this.bars[0].time;
       }
       resolved.push({
         time,
@@ -3214,22 +3251,34 @@ export class ChartView {
         ...(m.text ? { text: m.text } : {}),
         ...(m.size != null ? { size: m.size } : {}),
       });
+      resolvedMeta.push({ barTime: time, marker: m });
     }
     resolved.sort((a, b) => a.time - b.time);
+    this.resolvedExternalMarkers = resolvedMeta;
+    this.el.dataset.extMarkers = String(resolved.length);
     this.externalMarkersApi.setMarkers(resolved);
   }
 
   /** Jumps replay to a Unix timestamp (seconds), or exits replay when time is null. */
   setReplayTimestamp(unixSec) {
     if (unixSec == null) {
+      this.pendingReplayTime = null;
       if (this.replay) this.stopReplay?.();
+      this.el.dataset.replayActive = '0';
+      this.el.dataset.replayTime = '';
       return { active: false, time: null };
     }
-    if (!this.bars?.length) return { active: false, time: null };
+    if (!this.bars?.length) {
+      this.pendingReplayTime = unixSec;
+      return { active: false, time: unixSec, pending: true };
+    }
     const tz = this.meta?.tzOffset || 0;
-    const idx = this.indexAtOrBefore(unixSec + tz);
+    let idx = this.indexAtOrBefore(unixSec + tz);
+    if (idx < 0 && this.bars.length > 0) idx = 0;
     if (idx >= 0 && typeof this.startReplay === 'function') {
       this.startReplay(idx);
+      this.el.dataset.replayActive = '1';
+      this.el.dataset.replayTime = String(unixSec);
       return { active: true, time: unixSec };
     }
     return { active: false, time: null };

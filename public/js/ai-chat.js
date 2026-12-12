@@ -1,5 +1,6 @@
 import { $, esc, store } from './util.js';
 import { summarizeChartContext, pickBestProvider, renderSafeMarkdown } from './ai-chat-format.js';
+import { csrfHeaders } from './session.js';
 
 const STARTER_PROMPTS = [
   {
@@ -31,12 +32,10 @@ export function createAiChat({ getChartContext }) {
   const sendBtn = $('#ai-send');
 
   let providers = [];
-  let keys = {};
-  let keyRow = null;
   let loaded = false;
   let activeProvider = null;
   let activeModel = '';
-  let messages = []; // [{ role: 'user'|'assistant', content, providerLabel?, modelLabel?, error? }]
+  let messages = []; // [{ role: 'user'|'assistant', content, providerLabel?, modelLabel?, error?, streaming? }]
   let busy = false;
   let activeAbort = null;
 
@@ -57,7 +56,7 @@ export function createAiChat({ getChartContext }) {
       input.disabled = !hasAnyProvider();
       input.placeholder = hasAnyProvider()
         ? 'Ask about this chart, levels, or indicators…'
-        : 'Configure an API key in .env to chat…';
+        : 'AI assistant is currently unavailable…';
     }
     if (sendBtn) {
       sendBtn.disabled = !busy && (!canSend || !input?.value.trim());
@@ -78,7 +77,7 @@ export function createAiChat({ getChartContext }) {
     if (!providers.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = loaded ? 'Server unavailable' : 'Loading providers…';
+      opt.textContent = loaded ? 'AI gateway unavailable' : 'Checking AI gateway…';
       providerSel.appendChild(opt);
       providerSel.disabled = true;
       modelSel.innerHTML = '';
@@ -91,7 +90,7 @@ export function createAiChat({ getChartContext }) {
       const opt = document.createElement('option');
       opt.value = p.id;
       opt.disabled = !p.available;
-      opt.textContent = p.available ? p.label : `${p.label} (no key in .env)`;
+      opt.textContent = p.available ? p.label : `${p.label} (unavailable)`;
       if (p.id === activeProvider) opt.selected = true;
       providerSel.appendChild(opt);
     }
@@ -99,75 +98,14 @@ export function createAiChat({ getChartContext }) {
     if (!activeProvider) {
       const noneOpt = document.createElement('option');
       noneOpt.value = '';
-      noneOpt.textContent = 'No provider';
+      noneOpt.textContent = 'AI unavailable';
       noneOpt.selected = true;
       providerSel.prepend(noneOpt);
     }
 
-    providerSel.disabled = !hasAnyProvider();
+    providerSel.disabled = !hasAnyProvider() || providers.filter((p) => p.available).length <= 1;
     renderModelControls();
-    renderKeyRow();
     syncComposerState();
-  }
-
-  function setKeyStatus(text) {
-    const el = keyRow?.querySelector('.ai-key-status');
-    if (el) el.textContent = text;
-  }
-
-  async function sendKey(method, key) {
-    const r = await fetch(method === 'DELETE' ? '/api/ai/key?provider=omniroute' : '/api/ai/key', {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      ...(method === 'PUT' ? { body: JSON.stringify({ provider: 'omniroute', key }) } : {}),
-    });
-    const d = await r.json().catch(() => null);
-    if (!r.ok) throw new Error(d?.error || `Request failed (HTTP ${r.status})`);
-  }
-
-  function ensureKeyRow() {
-    if (keyRow || !providerSel?.parentElement) return keyRow;
-    keyRow = document.createElement('form');
-    keyRow.className = 'ai-key-row';
-    keyRow.autocomplete = 'off';
-    keyRow.style.cssText = 'display:flex;gap:6px;align-items:center;padding:6px 10px;font-size:11px;';
-    keyRow.innerHTML = '<input type="password" class="ai-key-input" placeholder="OmniRoute API key" autocomplete="off" spellcheck="false" maxlength="200" style="flex:1;min-width:0">'
-      + '<button type="submit" class="tb-btn">Save</button>'
-      + '<button type="button" class="tb-btn ai-key-remove">Remove</button>'
-      + '<span class="ai-key-status" aria-live="polite"></span>';
-    providerSel.parentElement.insertAdjacentElement('afterend', keyRow);
-    keyRow.addEventListener('keydown', (e) => e.stopPropagation());
-    keyRow.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const inputEl = keyRow.querySelector('.ai-key-input');
-      const key = inputEl.value.trim();
-      inputEl.value = '';
-      if (!key) return;
-      setKeyStatus('Saving…');
-      try {
-        await sendKey('PUT', key);
-        await loadProviders(true);
-      } catch (err) {
-        setKeyStatus(err.message || 'Could not save the key.');
-      }
-    });
-    keyRow.querySelector('.ai-key-remove').addEventListener('click', async () => {
-      setKeyStatus('Removing…');
-      try {
-        await sendKey('DELETE');
-        await loadProviders(true);
-      } catch (err) {
-        setKeyStatus(err.message || 'Could not remove the key.');
-      }
-    });
-    return keyRow;
-  }
-
-  function renderKeyRow() {
-    const row = ensureKeyRow();
-    if (!row) return;
-    row.hidden = !providers.some((p) => p.id === 'omniroute');
-    setKeyStatus(keys.omniroute ? 'Key saved' : 'No key saved');
   }
 
   function renderModelControls() {
@@ -203,7 +141,7 @@ export function createAiChat({ getChartContext }) {
 
     if (!messages.length) {
       if (!loaded) {
-        msgWrap.innerHTML = '<div class="ai-empty"><p class="ai-empty-sub">Checking configured AI providers…</p></div>';
+        msgWrap.innerHTML = '<div class="ai-empty"><p class="ai-empty-sub">Checking AI gateway status…</p></div>';
         syncComposerState();
         return;
       }
@@ -211,14 +149,10 @@ export function createAiChat({ getChartContext }) {
       if (!hasAnyProvider()) {
         msgWrap.innerHTML = `
           <div class="ai-empty ai-setup">
-            <div class="ai-empty-title">No AI provider configured</div>
-            <p class="ai-empty-sub">Add one or more API keys to your <code>.env</code> file before running Docker, then restart the container:</p>
-            <div class="ai-env-list">
-              <div><code>GEMINI_API_KEY</code><span>Google Gemini (Free tier)</span></div>
-              <div><code>GROQ_API_KEY</code><span>Groq (Llama / Qwen)</span></div>
-              <div><code>OPENROUTER_API_KEY</code><span>OpenRouter (:free models)</span></div>
-            </div>
-            <button type="button" class="tb-btn ai-recheck" id="ai-recheck">Recheck providers</button>
+            <div class="ai-empty-title">AI Assistant Unavailable</div>
+            <p class="ai-empty-sub">The Literoute AI gateway is not configured or is currently unreachable. Charts, watchlists, and market data continue working normally.</p>
+            <p class="ai-empty-sub">Model credentials are managed centrally on the server; direct provider key entry in the browser has been retired.</p>
+            <button type="button" class="tb-btn ai-recheck" id="ai-recheck">Recheck gateway</button>
           </div>
         `;
         msgWrap.querySelector('#ai-recheck')?.addEventListener('click', () => loadProviders(true));
@@ -248,32 +182,25 @@ export function createAiChat({ getChartContext }) {
       if (m.error) {
         return `
           <div class="ai-msg ai-msg-error" role="alert">
-            <div class="ai-err-head">Request failed</div>
+            <div class="ai-err-head">AI Unavailable</div>
             <div class="ai-err-body">${esc(m.content)}</div>
           </div>
         `;
       }
       const meta = [m.providerLabel, m.modelLabel].filter(Boolean).join(' · ');
+      const bodyHtml = m.content
+        ? renderSafeMarkdown(m.content)
+        : '<span class="ai-dots"><i></i><i></i><i></i></span>';
       return `
-        <div class="ai-msg ai-msg-assistant">
+        <div class="ai-msg ai-msg-assistant${m.streaming ? ' ai-streaming' : ''}">
           <div class="ai-msg-meta">
             <span>${esc(meta || 'Assistant')}</span>
-            <button type="button" class="ai-copy" data-copy-idx="${idx}" title="Copy response" aria-label="Copy response">Copy</button>
+            ${m.streaming ? '' : `<button type="button" class="ai-copy" data-copy-idx="${idx}" title="Copy response" aria-label="Copy response">Copy</button>`}
           </div>
-          <div class="ai-bubble ai-md">${renderSafeMarkdown(m.content)}</div>
+          <div class="ai-bubble ai-md">${bodyHtml}</div>
         </div>
       `;
     });
-
-    if (busy) {
-      const spec = currentProviderObj();
-      parts.push(`
-        <div class="ai-msg ai-msg-assistant ai-thinking" aria-live="polite">
-          <div class="ai-msg-meta"><span>${esc(spec?.label || 'Assistant')} is analyzing…</span></div>
-          <div class="ai-bubble"><span class="ai-dots"><i></i><i></i><i></i></span></div>
-        </div>
-      `);
-    }
 
     msgWrap.innerHTML = parts.join('');
     msgWrap.scrollTop = msgWrap.scrollHeight;
@@ -309,7 +236,6 @@ export function createAiChat({ getChartContext }) {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const data = await r.json();
       providers = Array.isArray(data?.providers) ? data.providers : [];
-      keys = data?.keys && typeof data.keys === 'object' ? data.keys : {};
       loaded = true;
       activeProvider = pickBestProvider(providers, savedProvider());
     } catch {
@@ -327,6 +253,66 @@ export function createAiChat({ getChartContext }) {
     input.style.height = `${Math.min(104, Math.max(34, input.scrollHeight))}px`;
   }
 
+  async function consumeSseResponse(res, assistantMsg) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    let currentEvent = 'message';
+    let dataLines = [];
+
+    const flushEvent = () => {
+      if (!dataLines.length) return;
+      const raw = dataLines.join('\n').trim();
+      dataLines = [];
+      const ev = currentEvent;
+      currentEvent = 'message';
+      if (!raw) return;
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (ev === 'delta' && typeof data?.delta === 'string') {
+        assistantMsg.content += data.delta;
+        renderMessages();
+      } else if (ev === 'done') {
+        if (typeof data?.reply === 'string' && data.reply && !assistantMsg.content) {
+          assistantMsg.content = data.reply;
+        }
+        assistantMsg.streaming = false;
+        renderMessages();
+      } else if (ev === 'error') {
+        throw new Error(data?.error || 'AI stream failed.');
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl = buf.indexOf('\n');
+        while (nl !== -1) {
+          const line = buf.slice(0, nl).replace(/\r$/, '');
+          buf = buf.slice(nl + 1);
+          if (line === '') flushEvent();
+          else if (line.startsWith('event:')) currentEvent = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          nl = buf.indexOf('\n');
+        }
+      }
+      const tail = decoder.decode();
+      if (tail) buf += tail;
+      if (buf.trim()) {
+        if (buf.startsWith('data:')) dataLines.push(buf.slice(5).trim());
+      }
+      flushEvent();
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+  }
+
   async function sendPrompt(rawText) {
     const text = String(rawText || '').trim();
     if (!text || busy || !activeProvider) return;
@@ -342,7 +328,6 @@ export function createAiChat({ getChartContext }) {
 
     busy = true;
     activeAbort = new AbortController();
-    renderMessages();
 
     const historyForApi = messages
       .filter((m) => !m.error && (m.role === 'user' || m.role === 'assistant'))
@@ -351,33 +336,58 @@ export function createAiChat({ getChartContext }) {
 
     const chartContext = ctxCheck?.checked ? safeChartSummary() : null;
 
+    const assistantMsg = {
+      role: 'assistant',
+      content: '',
+      providerLabel: spec?.label || 'AI Gateway',
+      modelLabel: modelObj?.label || activeModel || '',
+      streaming: true,
+    };
+    messages.push(assistantMsg);
+    renderMessages();
+
     try {
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await csrfHeaders({
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/json',
+        }),
         signal: activeAbort.signal,
         body: JSON.stringify({
           provider: activeProvider,
           model: activeModel || spec?.defaultModel,
+          stream: true,
           messages: historyForApi,
           chartContext,
         }),
       });
-      const data = await res.json().catch(() => null);
+
+      const contentType = String(res.headers.get('content-type') || '').toLowerCase();
       if (!res.ok) {
+        const data = await res.json().catch(() => null);
         throw new Error(data?.error || `Request failed (HTTP ${res.status})`);
       }
-      messages.push({
-        role: 'assistant',
-        content: String(data?.reply || '').trim() || '(Empty response)',
-        providerLabel: spec?.label || data?.provider || 'AI',
-        modelLabel: modelObj?.label || data?.model || '',
-      });
-    } catch (e) {
-      if (e?.name === 'AbortError') {
-        messages.push({ role: 'assistant', error: true, content: 'Response stopped.' });
+
+      if (contentType.includes('text/event-stream') && res.body) {
+        await consumeSseResponse(res, assistantMsg);
+        assistantMsg.streaming = false;
+        if (!assistantMsg.content) assistantMsg.content = '(Empty response)';
       } else {
-        messages.push({ role: 'assistant', error: true, content: e?.message || 'Unable to reach AI service.' });
+        const data = await res.json().catch(() => null);
+        assistantMsg.streaming = false;
+        assistantMsg.content = String(data?.reply || '').trim() || '(Empty response)';
+      }
+    } catch (e) {
+      assistantMsg.streaming = false;
+      if (e?.name === 'AbortError') {
+        if (!assistantMsg.content) {
+          messages.pop();
+          messages.push({ role: 'assistant', error: true, content: 'Response stopped.' });
+        }
+      } else {
+        if (!assistantMsg.content) messages.pop();
+        messages.push({ role: 'assistant', error: true, content: e?.message || 'AI assistant is temporarily unavailable.' });
       }
     } finally {
       busy = false;
@@ -447,7 +457,7 @@ export function createAiChat({ getChartContext }) {
     sendPrompt(input?.value || '');
   });
 
-  // Initial background check so provider status is ready when the user clicks AI
+  // Initial background check so gateway status is ready when the user clicks AI
   loadProviders();
 
   return {

@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "instruments": [
+    {
+      "schemaVersion": 1,
+      "instrumentId": "eq:nasdaq:AAPL",
+      "assetClass": "equity",
+      "venue": "nasdaq",
+      "providerSymbols": {
+        "yahoo": "AAPL",
+        "moomoo": "US.AAPL"
+      },
+      "quoteCurrency": "USD",
+      "priceScale": 2,
+      "quantityScale": 0,
+      "contractMultiplier": 1,
+      "displaySymbol": "AAPL"
+    },
+    {
+      "schemaVersion": 1,
+      "instrumentId": "perp:hyperliquid:AAPL-PERP",
+      "assetClass": "perpetual",
+      "venue": "hyperliquid",
+      "providerSymbols": {
+        "hyperliquid": "AAPL-PERP"
+      },
+      "quoteCurrency": "USD",
+      "priceScale": 2,
+      "quantityScale": 4,
+      "contractMultiplier": 1,
+      "displaySymbol": "AAPL-PERP"
+    },
+    {
+      "schemaVersion": 1,
+      "instrumentId": "perp:binancef:1000PEPEUSDT",
+      "assetClass": "perpetual",
+      "venue": "binancef",
+      "providerSymbols": {
+        "binancef": "1000PEPEUSDT"
+      },
+      "quoteCurrency": "USDT",
+      "priceScale": 7,
+      "quantityScale": 0,
+      "contractMultiplier": 1000,
+      "displaySymbol": "kPEPE"
+    },
+    {
+      "schemaVersion": 1,
+      "instrumentId": "spot:binance:PEPEUSDT",
+      "assetClass": "spot",
+      "venue": "binance",
+      "providerSymbols": {
+        "binance": "PEPEUSDT"
+      },
+      "quoteCurrency": "USDT",
+      "priceScale": 8,
+      "quantityScale": 0,
+      "contractMultiplier": 1,
+      "displaySymbol": "PEPE"
+    },
+    {
+      "schemaVersion": 1,
+      "instrumentId": "eq:tse:7203.T",
+      "assetClass": "equity",
+      "venue": "tse",
+      "providerSymbols": {
+        "yahoo": "7203.T"
+      },
+      "quoteCurrency": "JPY",
+      "priceScale": 1,
+      "quantityScale": 0,
+      "contractMultiplier": 1,
+      "exchangeSuffix": ".T",
+      "displaySymbol": "7203.T"
+    },
+    {
+      "schemaVersion": 1,
+      "instrumentId": "token:ethereum:0x6982508145454ce325ddbe47a25d4ec3d2311933",
+      "assetClass": "token",
+      "venue": "ethereum",
+      "providerSymbols": {
+        "ethereum": "0x6982508145454ce325ddbe47a25d4ec3d2311933"
+      },
+      "quoteCurrency": "USD",
+      "priceScale": 10,
+      "quantityScale": 4,
+      "contractMultiplier": 1,
+      "chainId": "eip155:1",
+      "tokenAddress": "0x6982508145454ce325ddbe47a25d4ec3d2311933",
+      "displaySymbol": "PEPE (ERC-20)"
+    }
+  ],
+  "bars": [
+    {
+      "schemaVersion": 1,
+      "instrumentId": "eq:nasdaq:AAPL",
+      "interval": "1h",
+      "openTime": "2026-03-09T13:30:00Z",
+      "closeTime": "2026-03-09T14:30:00Z",
+      "timeMeaning": "bar-open",
+      "calendar": "XNAS",
+      "exchangeTimezone": "America/New_York",
+      "sessionScope": "rth",
+      "adjustments": "split",
+      "status": "final",
+      "provider": "yahoo",
+      "retrievedAt": "2026-03-09T14:30:05Z",
+      "open": 212.1,
+      "high": 214.5,
+      "low": 211.8,
+      "close": 213.9,
+      "volume": 4821500
+    },
+    {
+      "schemaVersion": 1,
+      "instrumentId": "perp:binancef:1000PEPEUSDT",
+      "interval": "15m",
+      "openTime": "2026-03-09T14:15:00Z",
+      "closeTime": "2026-03-09T14:30:00Z",
+      "timeMeaning": "bar-open",
+      "calendar": "24x7",
+      "exchangeTimezone": "UTC",
+      "sessionScope": "24x7",
+      "adjustments": "none",
+      "status": "partial",
+      "provider": "binancef",
+      "retrievedAt": "2026-03-09T14:22:10Z",
+      "open": 0.00841,
+      "high": 0.00855,
+      "low": 0.00838,
+      "close": 0.00851,
+      "volume": 12450000
+    }
+  ],
+  "signals": [
+    {
+      "schemaVersion": 1,
+      "sourceEventId": "evt-live-001",
+      "instrumentId": "eq:nasdaq:AAPL",
+      "observedAt": "2026-03-09T14:30:02Z",
+      "availableAt": "2026-03-09T14:30:05Z",
+      "eventTime": "2026-03-09T14:30:00Z",
+      "algorithmVersion": "sm-flow-v1.2.0",
+      "rawSourceRef": "feed:nasdaq:orderflow:991204",
+      "revision": 1,
+      "confidence": {
+        "score": 0.74,
+        "semantics": "inferred_positioning"
+      },
+      "direction": "long",
+      "label": "Accumulation Flow",
+      "strategyId": "strat-momentum-v2",
+      "backtestId": "bt-2026-03-09",
+      "datasetId": "ds-us-eq-v1"
+    },
+    {
+      "schemaVersion": 1,
+      "sourceEventId": "evt-backfill-002",
+      "instrumentId": "eq:nasdaq:AAPL",
+      "observedAt": "2026-03-09T15:10:00Z",
+      "availableAt": "2026-03-09T15:12:00Z",
+      "eventTime": "2026-03-09T14:25:00Z",
+      "algorithmVersion": "sm-flow-v1.2.0",
+      "rawSourceRef": "feed:backfill:label-revision:42",
+      "revision": 2,
+      "confidence": {
+        "score": 0.88,
+        "semantics": "heuristic_score"
+      },
+      "direction": "short",
+      "label": "Backfilled Label Revision"
+    }
+  ]
+}

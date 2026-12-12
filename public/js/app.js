@@ -17,7 +17,14 @@ import {
   setPreset, setUiStyle, setColor, resetColors,
 } from './theme.js';
 import { cleanSidebarCollapsed, SIDEBAR_COLLAPSED_KEY } from './ui-style.js';
-import { parseEmbedParams, installEmbedBridge } from './embed-bridge.js';
+import { installEmbedBridge } from './embed-bridge.js';
+import {
+  parseWorkspaceLink,
+  buildWorkspacePath,
+  buildStratLabUrl,
+  chartSymbolToCanonicalInstrumentId,
+} from './research-links.js';
+import { epochSecondsToRfc3339 } from './time-adapter.js';
 import { ResearchWorkspace } from './research-view.js';
 import { TOOLS, MAGNET_MODES } from './drawings.js';
 import { FavoriteToolsState, FavoriteToolsBar } from './favorite-tools.js';
@@ -62,7 +69,7 @@ import {
 // index.html's text in the UI language, before any code below reads or rewrites it.
 applyI18n();
 
-const EMBED_CFG = parseEmbedParams(location.search);
+const EMBED_CFG = parseWorkspaceLink(location.pathname, location.search);
 const EMBED = EMBED_CFG.embed;
 const POPOUT = new URLSearchParams(location.search).get('popout') === '1' || EMBED;
 if (POPOUT) document.body.classList.add('popout', 'wl-closed');
@@ -70,6 +77,8 @@ if (EMBED) document.body.classList.add('embed');
 if (EMBED_CFG.mode) document.documentElement.dataset.theme = EMBED_CFG.mode;
 if (EMBED_CFG.style) setUiStyle(EMBED_CFG.style, { syncPreset: true, persist: false });
 let embedBridge = null;
+let stratLabBaseUrl = '';
+let activeSignalMarker = null;
 
 // A layout's panes drawn in a 20 × 14 box, 1 apart.
 const layoutIcon = (id) => {
@@ -240,6 +249,16 @@ function createView(state) {
       if (event === 'topup') { multiReplay?.syncReplayBars(); return; }
       trading.onReplay(x, event, payload);
       if (x === activeView) { syncHeader(); syncStatus(); syncTitle(); }
+    },
+    onReplayTimestampApplied: (x, res) => {
+      if (x === activeView && res) {
+        embedBridge?.notifyReplayChanged(Boolean(res.active), res.time ?? null, x.full || x.state?.symbol || '');
+      }
+    },
+    onMarkerClick: (marker, x) => {
+      activeSignalMarker = marker;
+      embedBridge?.notifyMarkerClicked(marker, x.full || x.state?.symbol || '', x.state?.tf || '');
+      renderResearchContextBar();
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
     onQuickTrade: (x, side, qty) => { setActive(x); trading.quickTrade(x, side, qty); },
@@ -2246,11 +2265,86 @@ sidebarEl?.addEventListener('click', (e) => {
   }
 });
 
+// Validated StratLab research links & safe app-relative return navigation bar.
+let researchBarEl = null;
+function currentWorkspaceReturnPath() {
+  const sym = activeView?.full || activeView?.state?.symbol || '';
+  const inst = activeSignalMarker?.instrumentId || EMBED_CFG.instrumentId || chartSymbolToCanonicalInstrumentId(sym) || undefined;
+  const tf = activeView?.state?.tf || undefined;
+  const rpSec = activeView?.replay?.clock || activeSignalMarker?.time || undefined;
+  let at;
+  if (rpSec) {
+    try { at = epochSecondsToRfc3339(rpSec); } catch { /* ignore */ }
+  }
+  return buildWorkspacePath({
+    instrumentId: inst,
+    tf,
+    at,
+    signalId: activeSignalMarker?.id || EMBED_CFG.signalId || undefined,
+  });
+}
+
+function renderResearchContextBar() {
+  const hasReturn = Boolean(EMBED_CFG.returnTo);
+  const hasMarker = Boolean(activeSignalMarker);
+  const hasStratLab = Boolean(stratLabBaseUrl);
+  if (!hasReturn && !hasMarker && !hasStratLab && !EMBED_CFG.signalId) {
+    if (researchBarEl) researchBarEl.hidden = true;
+    return;
+  }
+  if (!researchBarEl) {
+    researchBarEl = document.createElement('div');
+    researchBarEl.id = 'research-nav-bar';
+    researchBarEl.className = 'research-nav-bar';
+    researchBarEl.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:45;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(15,17,24,0.92);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0;font-size:12px;backdrop-filter:blur(8px);max-width:92vw;';
+    document.body.appendChild(researchBarEl);
+  }
+  const retPath = currentWorkspaceReturnPath();
+  const parts = [];
+  if (EMBED_CFG.returnTo) {
+    parts.push(`<a class="rn-return" href="${esc(EMBED_CFG.returnTo)}" style="color:#60a5fa;text-decoration:none;font-weight:600;">← Return</a>`);
+  }
+  if (activeSignalMarker) {
+    const label = activeSignalMarker.text || activeSignalMarker.id || 'Signal';
+    const evtText = activeSignalMarker.eventTime ? `event ${activeSignalMarker.eventTime}` : `t=${activeSignalMarker.time}`;
+    const availText = activeSignalMarker.availableAt ? ` · avail ${activeSignalMarker.availableAt}` : '';
+    parts.push(`<span class="rn-signal" data-signal-id="${esc(activeSignalMarker.id || '')}" title="${esc(evtText + availText)}">${esc(label)}${availText ? ` <small style="opacity:0.75">(${esc(availText.slice(3))})</small>` : ''}</span>`);
+  }
+  const stratId = activeSignalMarker?.strategyId || (hasStratLab ? 'default' : null);
+  const btId = activeSignalMarker?.backtestId || null;
+  const dsId = activeSignalMarker?.datasetId || null;
+  const stratUrl = stratId ? buildStratLabUrl('strategy', stratId, { baseUrl: stratLabBaseUrl, returnTo: retPath }) : null;
+  const btUrl = btId ? buildStratLabUrl('backtest', btId, { baseUrl: stratLabBaseUrl, returnTo: retPath }) : null;
+  const dsUrl = dsId ? buildStratLabUrl('dataset', dsId, { baseUrl: stratLabBaseUrl, returnTo: retPath }) : null;
+  if (stratUrl) parts.push(`<a class="rn-link" data-research-kind="strategy" href="${esc(stratUrl)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:none;">Strategy ↗</a>`);
+  if (btUrl) parts.push(`<a class="rn-link" data-research-kind="backtest" href="${esc(btUrl)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:none;">Backtest ↗</a>`);
+  if (dsUrl) parts.push(`<a class="rn-link" data-research-kind="dataset" href="${esc(dsUrl)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:none;">Dataset ↗</a>`);
+  if (hasMarker) parts.push(`<button type="button" class="rn-close" aria-label="Dismiss" style="background:none;border:0;color:#94a3b8;cursor:pointer;font-size:13px;padding:0 2px;">×</button>`);
+
+  researchBarEl.innerHTML = parts.join('');
+  researchBarEl.hidden = parts.length === 0;
+  researchBarEl.querySelector('.rn-close')?.addEventListener('click', () => {
+    activeSignalMarker = null;
+    renderResearchContextBar();
+  });
+}
+
 // Cross-platform embed postMessage bridge
 embedBridge = installEmbedBridge({
   embed: EMBED,
-  onSymbol: (sym) => { if (activeView) activeView.setSymbol(sym); },
-  onTimeframe: (tf) => { const id = tfIdOf(tf); if (id && activeView) activeView.setTimeframe(id); },
+  onSymbol: (sym) => {
+    if (activeView) {
+      activeView.setSymbol(sym);
+      saveWorkspace();
+    }
+  },
+  onTimeframe: (tf) => {
+    const id = tfIdOf(tf);
+    if (id && activeView) {
+      activeView.setTimeframe(id);
+      saveWorkspace();
+    }
+  },
   onStyle: (st) => {
     setUiStyle(st, { syncPreset: true, persist: false });
     if (st === 'classic') setWorkspaceView('chart');
@@ -2260,15 +2354,35 @@ embedBridge = installEmbedBridge({
   onReplayTime: (time) => {
     if (!activeView) return;
     const res = activeView.setReplayTimestamp?.(time);
-    embedBridge.notifyReplayChanged(Boolean(res?.active), res?.time ?? null, activeView.state?.symbol || '');
+    if (!res?.pending) {
+      embedBridge.notifyReplayChanged(Boolean(res?.active), res?.time ?? null, activeView.full || activeView.state?.symbol || '');
+    }
   },
   onAddMarkers: (source, markers) => {
     if (activeView) activeView.setExternalMarkers?.(source, markers);
   },
   onClearMarkers: (source) => {
     if (activeView) activeView.clearExternalMarkers?.(source);
+    if (!source || activeSignalMarker?.source === source) {
+      activeSignalMarker = null;
+      renderResearchContextBar();
+    }
   },
 });
+
+// Read-only diagnostic hook for deterministic browser integration tests (never exposes secrets).
+window.__wicklineWorkspace = {
+  getState: () => ({
+    symbol: activeView?.full || activeView?.state?.symbol || null,
+    tf: activeView?.state?.tf || null,
+    markers: activeView?.getExternalMarkers?.() || [],
+    replayActive: Boolean(activeView?.replay),
+    replayTime: activeView?.el?.dataset?.replayTime || null,
+    activeSignalId: activeSignalMarker?.id || null,
+    returnTo: EMBED_CFG.returnTo,
+  }),
+  selectMarker: (id) => activeView?.selectExternalMarker?.(id) || null,
+};
 
 // ---------------------------------------------------------------------------
 // Boot
@@ -2279,11 +2393,18 @@ renderToolbar();
 setWatchlist(watchSymbols);
 renderAlerts();
 applyLayout(ws.layout);
-if (EMBED_CFG.symbol && activeView) activeView.setSymbol(EMBED_CFG.symbol);
-if (EMBED_CFG.tf && tfIdOf(EMBED_CFG.tf) && activeView) activeView.setTimeframe(tfIdOf(EMBED_CFG.tf));
-if (EMBED_CFG.replayTime && activeView) {
-  setTimeout(() => activeView?.setReplayTimestamp?.(EMBED_CFG.replayTime), 800);
+if (EMBED_CFG.symbol && activeView) {
+  activeView.setSymbol(EMBED_CFG.symbol);
+  saveWorkspace();
 }
+if (EMBED_CFG.tf && tfIdOf(EMBED_CFG.tf) && activeView) {
+  activeView.setTimeframe(tfIdOf(EMBED_CFG.tf));
+  saveWorkspace();
+}
+if (EMBED_CFG.replayTime && activeView) {
+  activeView.setReplayTimestamp?.(EMBED_CFG.replayTime);
+}
+renderResearchContextBar();
 const applyDetectedMode = (mode) => {
   modeNow = mode;
   document.body.dataset.mode = mode;
@@ -2297,6 +2418,10 @@ const applyDetectedMode = (mode) => {
       if (tag && j?.version) tag.textContent = `v${j.version}`;
       if (Array.isArray(j?.embedAllowedOrigins) && j.embedAllowedOrigins.length) {
         embedBridge?.setAllowedOrigins?.(j.embedAllowedOrigins);
+      }
+      if (typeof j?.stratLabBaseUrl === 'string' && j.stratLabBaseUrl) {
+        stratLabBaseUrl = j.stratLabBaseUrl;
+        renderResearchContextBar();
       }
     }).catch(() => {});
   }

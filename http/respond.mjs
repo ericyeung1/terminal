@@ -8,7 +8,10 @@ export function sendJson(res, status, body, { origin = '*' } = {}) {
     'Content-Type': MIME['.json'],
     'Cache-Control': 'no-store',
   };
-  if (origin) headers['Access-Control-Allow-Origin'] = origin;
+  if (origin) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    if (origin !== '*') headers.Vary = 'Origin';
+  }
   res.writeHead(status, headers);
   res.end(JSON.stringify(body ?? {}));
   return true;

@@ -10,7 +10,7 @@ export const env = {
     yahoo: true,
     moomooApiKey: Boolean(process.env.MOOMOO_API_KEY && process.env.MOOMOO_API_SECRET),
     moomooOAuth: true,
-    ai: Boolean(process.env.GEMINI_API_KEY || process.env.GROQ_API_KEY || process.env.OPENROUTER_API_KEY),
+    ai: process.env.AI_GATEWAY_ENABLED !== '0' && Boolean(process.env.LITEROUTE_BASE_URL && process.env.LITEROUTE_API_KEY),
     history: true,
     communityScripts: false
   }

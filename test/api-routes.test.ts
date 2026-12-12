@@ -34,7 +34,15 @@ test('both /api/health and /api/v1/health return identical v1 contract snapshots
 });
 
 test('route and method table: documented routes accept valid methods and reject disallowed ones', async () => {
-  const cases: Array<{ method: string; path: string; expectedStatus: number | number[] }> = [
+  // Establish a same-origin HttpOnly browser session for private route assertions.
+  const sessRes = await fetch(`${base}/api/session`, { method: 'POST', headers: { Origin: base } });
+  assert.equal(sessRes.status, 200);
+  const cookie = (sessRes.headers.get('set-cookie') || '').split(';')[0];
+  const { csrfToken } = (await sessRes.json()) as { csrfToken: string };
+  const authedRead = { Cookie: cookie };
+  const authedWrite = { Cookie: cookie, Origin: base, 'X-CSRF-Token': csrfToken };
+
+  const cases: Array<{ method: string; path: string; expectedStatus: number | number[]; headers?: Record<string, string> }> = [
     { method: 'GET', path: '/api/health', expectedStatus: 200 },
     { method: 'GET', path: '/api/v1/health', expectedStatus: 200 },
     { method: 'GET', path: '/api/yahoo/chart?tf=1D', expectedStatus: 400 },
@@ -43,13 +51,13 @@ test('route and method table: documented routes accept valid methods and reject 
     { method: 'GET', path: '/api/v1/options?symbol=BINANCE:DOGEUSDT', expectedStatus: 200 },
     { method: 'GET', path: '/api/screener?market=unknown', expectedStatus: 400 },
     { method: 'GET', path: '/api/heatmap?market=unknown', expectedStatus: 400 },
-    { method: 'GET', path: '/api/ai/providers', expectedStatus: 200 },
-    { method: 'GET', path: '/api/v1/ai/providers', expectedStatus: 200 },
-    { method: 'GET', path: '/api/moomoo-oauth/status', expectedStatus: 200 },
-    // Previously broken (returned 405) — now explicitly allowed in routeRequest()
-    { method: 'POST', path: '/api/moomoo-oauth/logout', expectedStatus: 200 },
-    { method: 'POST', path: '/api/v1/moomoo-oauth/logout', expectedStatus: 200 },
-    // Unsupported methods still return 405
+    { method: 'GET', path: '/api/ai/providers', expectedStatus: 200, headers: authedRead },
+    { method: 'GET', path: '/api/v1/ai/providers', expectedStatus: 200, headers: authedRead },
+    { method: 'GET', path: '/api/moomoo-oauth/status', expectedStatus: 200, headers: authedRead },
+    // Previously broken (returned 405) — now explicitly allowed in routeRegistry with session + CSRF
+    { method: 'POST', path: '/api/moomoo-oauth/logout', expectedStatus: 200, headers: authedWrite },
+    { method: 'POST', path: '/api/v1/moomoo-oauth/logout', expectedStatus: 200, headers: authedWrite },
+    // Unsupported methods still return 405 with accurate Allow header
     { method: 'DELETE', path: '/api/health', expectedStatus: 405 },
     { method: 'POST', path: '/api/options', expectedStatus: 405 },
     { method: 'GET', path: '/api/does-not-exist', expectedStatus: 404 },
@@ -57,7 +65,7 @@ test('route and method table: documented routes accept valid methods and reject 
   ];
 
   for (const c of cases) {
-    const r = await fetch(`${base}${c.path}`, { method: c.method });
+    const r = await fetch(`${base}${c.path}`, { method: c.method, headers: c.headers });
     const allowed = Array.isArray(c.expectedStatus) ? c.expectedStatus : [c.expectedStatus];
     assert.ok(allowed.includes(r.status), `${c.method} ${c.path} -> expected ${allowed.join('/')}, got ${r.status}`);
   }
@@ -67,14 +75,17 @@ test('private routes never emit wildcard CORS and honor ALLOWED_ORIGINS', async 
   const prev = process.env.ALLOWED_ORIGINS;
   process.env.ALLOWED_ORIGINS = 'https://trusted.example.com';
   try {
+    const sessRes = await fetch(`${base}/api/session`, { method: 'POST', headers: { Origin: base } });
+    const cookie = (sessRes.headers.get('set-cookie') || '').split(';')[0];
+
     const untrusted = await fetch(`${base}/api/moomoo-oauth/status`, {
-      headers: { Origin: 'https://evil.example.com' },
+      headers: { Origin: 'https://evil.example.com', Cookie: cookie },
     });
     assert.equal(untrusted.status, 200);
     assert.equal(untrusted.headers.get('access-control-allow-origin'), null);
 
     const trusted = await fetch(`${base}/api/moomoo-oauth/status`, {
-      headers: { Origin: 'https://trusted.example.com' },
+      headers: { Origin: 'https://trusted.example.com', Cookie: cookie },
     });
     assert.equal(trusted.status, 200);
     assert.equal(trusted.headers.get('access-control-allow-origin'), 'https://trusted.example.com');
@@ -112,9 +123,12 @@ test('registerModule mounts routes on both /api/* and /api/v1/* and exposes them
   const health = HealthResponseSchema.parse(await (await fetch(`${base}/api/v1/health`)).json());
   assert.ok(health.modules.some((m) => m.name === 'smart-money' && m.markers === true));
 
+  const sessRes = await fetch(`${base}/api/session`, { method: 'POST', headers: { Origin: base } });
+  const cookie = (sessRes.headers.get('set-cookie') || '').split(';')[0];
+
   const [r1, r2] = await Promise.all([
-    fetch(`${base}/api/modules/smart-money/signals`),
-    fetch(`${base}/api/v1/modules/smart-money/signals`),
+    fetch(`${base}/api/modules/smart-money/signals`, { headers: { Cookie: cookie } }),
+    fetch(`${base}/api/v1/modules/smart-money/signals`, { headers: { Cookie: cookie } }),
   ]);
   assert.equal(r1.status, 200);
   assert.equal(r2.status, 200);

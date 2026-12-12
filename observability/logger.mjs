@@ -1,11 +1,28 @@
 // Stage 2 foundation module: structured, secret-safe logging.
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
-const SENSITIVE_KEY_PATTERN = /(api[_-]?key|secret|token|password|authorization|cookie|credential)/i;
+const SENSITIVE_KEY_PATTERN = /(api[_-]?key|secret|token|password|authorization|cookie|credential|csrf)/i;
+const SENSITIVE_STRING_PATTERNS = [
+  { re: /\b(Bearer)\s+[A-Za-z0-9._~+/=-]{6,}/gi, replacement: '$1 [redacted]' },
+  { re: /(wickline_session=)[^;\s"']+/gi, replacement: '$1[redacted]' },
+  { re: /([?&](?:token|api[_-]?key|secret|access_token|code)=)[^&\s"']+/gi, replacement: '$1[redacted]' },
+];
+
+function scrubString(input) {
+  let out = input;
+  for (const { re, replacement } of SENSITIVE_STRING_PATTERNS) {
+    out = out.replace(re, replacement);
+  }
+  return out;
+}
 
 function redactSensitive(value, depth = 0) {
   if (depth > 6) return '[depth-limit]';
   if (value === null || value === undefined) return value;
+
+  if (typeof value === 'string') {
+    return scrubString(value);
+  }
 
   if (Array.isArray(value)) {
     return value.map((item) => redactSensitive(item, depth + 1));
@@ -13,7 +30,7 @@ function redactSensitive(value, depth = 0) {
 
   if (value instanceof Date) return value.toISOString();
   if (value instanceof Error) {
-    return { name: value.name, message: value.message, stack: value.stack };
+    return { name: value.name, message: scrubString(value.message || ''), stack: scrubString(value.stack || '') };
   }
 
   if (typeof value === 'object') {
@@ -47,7 +64,7 @@ export function createLogger({ level = 'info', component = 'app' } = {}) {
       time: new Date().toISOString(),
       level: levelName,
       component,
-      message,
+      message: typeof message === 'string' ? scrubString(message) : redactSensitive(message),
       ...redactSensitive(metadata),
     };
 

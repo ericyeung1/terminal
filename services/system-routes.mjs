@@ -6,8 +6,20 @@ export function createSystemRoutes({
   getEmbedAllowedOrigins = () => [],
   sendJson,
 }) {
+  function resolveStratLabBaseUrl() {
+    const raw = String(process.env.STRATLAB_BASE_URL || '').trim();
+    if (!raw) return null;
+    try {
+      const u = new URL(raw);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin + u.pathname.replace(/\/+$/, '') : null;
+    } catch {
+      return null;
+    }
+  }
+
   function handleHealth(res) {
     const embedAllowedOrigins = getEmbedAllowedOrigins();
+    const stratLabBaseUrl = resolveStratLabBaseUrl();
     return sendJson(res, 200, {
       app: 'wickline',
       version: VERSION,
@@ -26,6 +38,7 @@ export function createSystemRoutes({
       ],
       modules: listModules(),
       ...(embedAllowedOrigins.length ? { embedAllowedOrigins } : {}),
+      ...(stratLabBaseUrl ? { stratLabBaseUrl } : {}),
     });
   }
 

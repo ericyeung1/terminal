@@ -17,15 +17,11 @@ services:
       - MOOMOO_API_KEY=${MOOMOO_API_KEY}
       - MOOMOO_API_SECRET=${MOOMOO_API_SECRET}
       - MOOMOO_WS_URL=${MOOMOO_WS_URL:-wss://webapi-quote.moomoo.com/ws}
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GROQ_API_KEY=${GROQ_API_KEY:-}
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-}
-      - GROQ_MODEL=${GROQ_MODEL:-}
-      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
-      - OMNIROUTE_BASE_URL=${OMNIROUTE_BASE_URL:-http://host.docker.internal:20128/v1}
-      - OMNIROUTE_API_KEY=${OMNIROUTE_API_KEY:-}
-      - OMNIROUTE_MODEL=${OMNIROUTE_MODEL:-}
+      - AI_GATEWAY_ENABLED=${AI_GATEWAY_ENABLED:-1}
+      - LITEROUTE_BASE_URL=${LITEROUTE_BASE_URL:-}
+      - LITEROUTE_API_KEY=${LITEROUTE_API_KEY:-}
+      - LITEROUTE_ALLOWED_ALIASES=${LITEROUTE_ALLOWED_ALIASES:-terminal-assistant,terminal-fast,terminal-deep}
+      - LITEROUTE_DEFAULT_ALIAS=${LITEROUTE_DEFAULT_ALIAS:-terminal-assistant}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

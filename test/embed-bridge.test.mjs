@@ -23,9 +23,9 @@ test('parseEmbedParams supports t= replay timestamp alongside s, tf, style, mode
     replayTime: 1700000000,
   });
 
-  // Millisecond timestamps normalize to Unix seconds.
+  // Raw millisecond timestamps are explicitly rejected where Unix seconds are expected (T02).
   const ms = parseEmbedParams('?embed=1&t=1700000000000');
-  assert.equal(ms.replayTime, 1700000000);
+  assert.equal(ms.replayTime, null);
 
   // Invalid timestamps are rejected cleanly.
   const bad = parseEmbedParams('?embed=1&t=not-a-time');
@@ -73,16 +73,17 @@ test('isOriginAllowed enforces explicit allowlist and rejects null or untrusted 
   assert.equal(isOriginAllowed('http://localhost:4000', [], 'http://127.0.0.1:5173'), true);
 });
 
-test('installEmbedBridge validates ev.origin and posts replies to validated origin (never *)', () => {
+test('installEmbedBridge validates ev.origin + ev.source and posts replies to validated origin (never *)', () => {
   const listeners = new Map();
   const posted = [];
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
+  const parentWin = { postMessage: (payload, targetOrigin) => posted.push({ payload, targetOrigin }) };
 
   globalThis.document = { referrer: 'https://host.example.com/dashboard' };
   globalThis.window = {
     location: { origin: 'https://terminal.example.com' },
-    parent: { postMessage: (payload, targetOrigin) => posted.push({ payload, targetOrigin }) },
+    parent: parentWin,
     addEventListener: (ev, fn) => listeners.set(ev, fn),
     removeEventListener: (ev) => listeners.delete(ev),
   };
@@ -104,17 +105,18 @@ test('installEmbedBridge validates ev.origin and posts replies to validated orig
 
     const onMessage = listeners.get('message');
     // Untrusted origin is silently ignored
-    onMessage({ origin: 'https://attacker.example.com', data: { type: 'wickline:setSymbol', symbol: 'AAPL' } });
+    onMessage({ origin: 'https://attacker.example.com', source: parentWin, data: { type: 'wickline:setSymbol', symbol: 'AAPL' } });
     assert.equal(received.length, 0);
 
-    // Trusted origin commands are dispatched
-    onMessage({ origin: 'https://host.example.com', data: { type: 'wickline:setSymbol', symbol: 'NVDA' } });
-    onMessage({ origin: 'https://host.example.com', data: { type: 'wickline:setReplayTime', time: 1700000000 } });
+    // Trusted origin AND valid ev.source commands are dispatched
+    onMessage({ origin: 'https://host.example.com', source: parentWin, data: { type: 'wickline:setSymbol', symbol: 'NVDA' } });
+    onMessage({ origin: 'https://host.example.com', source: parentWin, data: { type: 'wickline:setReplayTime', time: 1700000000 } });
     onMessage({
       origin: 'https://host.example.com',
+      source: parentWin,
       data: { type: 'wickline:addMarkers', source: 'sm', markers: [{ time: 1700000000, color: '#00ff88' }] },
     });
-    onMessage({ origin: 'https://host.example.com', data: { type: 'wickline:clearMarkers', source: 'sm' } });
+    onMessage({ origin: 'https://host.example.com', source: parentWin, data: { type: 'wickline:clearMarkers', source: 'sm' } });
 
     assert.deepEqual(received, [
       ['symbol', 'NVDA'],
