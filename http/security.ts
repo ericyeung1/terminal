@@ -371,3 +371,68 @@ export function evaluateRequestAuth(
 
   return { ok: false, status: 401, reason: 'Authentication required.' };
 }
+
+/** Scope required to read/export Smart Money snapshots for research consumption. */
+export const SMART_MONEY_SNAPSHOT_SCOPE = 'smart-money.snapshots.read';
+
+export interface ScopedAuthorizationOptions {
+  requiredScope: string;
+  configuredToken?: string | null;
+  sessionSecret: Buffer;
+  allowedOrigins: readonly string[];
+  /** Scopes granted to a valid service Bearer credential (defaults to [requiredScope]). */
+  serviceScopes?: readonly string[];
+  /** Scopes granted to a valid signed browser session (defaults to [requiredScope]). */
+  userScopes?: readonly string[];
+}
+
+export interface ScopedAuthorizationResult {
+  ok: boolean;
+  status?: number;
+  reason?: string;
+  authType?: 'service' | 'user';
+  principal?: string;
+  scopes?: string[];
+}
+
+/**
+ * Enforces scoped service/user authorization for module export/read endpoints.
+ * - A valid `Authorization: Bearer <TERMINAL_API_TOKEN>` is a service principal.
+ * - A valid signed HttpOnly session is a user principal.
+ * - The peer address (loopback/Docker bridge) is NEVER consulted for identity, so localhost/IP
+ *   spoofing headers cannot grant admin or export access.
+ * - Foreign origins are rejected for defence in depth even on GET exports.
+ */
+export function authorizeScopedRequest(
+  req: Pick<IncomingMessage, 'headers'>,
+  options: ScopedAuthorizationOptions,
+): ScopedAuthorizationResult {
+  if (isForeignOrigin(req, options.allowedOrigins)) {
+    return { ok: false, status: 403, reason: 'Cross-origin request rejected.' };
+  }
+
+  const rawAuth = String(req.headers.authorization || '').trim();
+  if (rawAuth) {
+    if (!verifyBearerToken(req, options.configuredToken)) {
+      return { ok: false, status: 401, reason: 'Invalid API token.' };
+    }
+    const scopes = [...(options.serviceScopes ?? [options.requiredScope])];
+    if (!scopes.includes(options.requiredScope)) {
+      return { ok: false, status: 403, reason: 'Missing required export scope.' };
+    }
+    return { ok: true, authType: 'service', principal: 'service:bearer', scopes };
+  }
+
+  const cookies = parseCookies(req.headers.cookie);
+  const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], options.sessionSecret);
+  if (sess.ok && sess.sessionId) {
+    const scopes = [...(options.userScopes ?? [options.requiredScope])];
+    if (!scopes.includes(options.requiredScope)) {
+      return { ok: false, status: 403, reason: 'Missing required export scope.' };
+    }
+    const digest = crypto.createHash('sha256').update(String(sess.sessionId)).digest('hex').slice(0, 16);
+    return { ok: true, authType: 'user', principal: `session:${digest}`, scopes };
+  }
+
+  return { ok: false, status: 401, reason: 'Authentication required.' };
+}

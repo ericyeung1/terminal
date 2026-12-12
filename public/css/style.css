@@ -4346,3 +4346,33 @@ body:not(.nav-collapsed) .sb-collapse-btn svg { transform: rotate(180deg); }
   }
 }
 
+
+/* Smart Money (T04): read-only wallets, signals, flow and rankings */
+.smart-money { height: 430px; }
+.sm-tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.sm-tab.on { background: var(--panel-2); color: var(--text-strong); }
+.sm-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; border-bottom: 1px solid var(--border); flex: none; }
+.sm-filters label { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.sm-filters input, .sm-filters select { height: 26px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
+.sm-filters input#sm-filter-instrument { width: 170px; }
+.sm-filters input#sm-filter-min { width: 64px; }
+.sm-status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 5px 10px; font-size: 12px; border-bottom: 1px solid var(--border); flex: none; }
+.sm-status b { font-weight: 600; }
+.sm-status i { font-style: normal; color: var(--muted); }
+.sm-status small { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); }
+.sm-status.ok b { color: var(--up); }
+.sm-status.warn b { color: var(--warn, #F59E0B); }
+.sm-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.sm-table-wrap { flex: 1; min-height: 0; overflow: auto; }
+.sm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.sm-table th { position: sticky; top: 0; z-index: 1; text-align: left; font-weight: 600; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--border); padding: 6px 10px; white-space: nowrap; }
+.sm-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: top; }
+.sm-table td small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
+.sm-table td a { color: #38bdf8; text-decoration: none; margin-right: 6px; }
+.sm-table tr.clickable { cursor: pointer; }
+.sm-table tr.clickable:hover, .sm-table tr.clickable:focus-visible { background: var(--panel-2); outline: none; }
+.sm-chip { display: inline-block; padding: 1px 7px; border-radius: 10px; background: var(--panel-2); color: var(--text); font-size: 11.5px; }
+@media (max-width: 720px) {
+  .sm-filters input#sm-filter-instrument { width: 130px; }
+  .sm-status small { display: none; }
+}

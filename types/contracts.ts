@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { rfc3339ToEpochSeconds } from '../public/js/time-adapter.js';
 
 const RFC3339_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|\+00:00)$/;
-const SAFE_INSTRUMENT_ID_RE = /^[a-z][a-z0-9_-]{0,15}:[a-z0-9._-]{1,32}:[A-Za-z0-9._:/^-]{1,64}$/;
+export const SAFE_INSTRUMENT_ID_RE = /^[a-z][a-z0-9_-]{0,15}:[a-z0-9._-]{1,32}:[A-Za-z0-9._:/^-]{1,64}$/;
 const SAFE_INTERVAL_RE = /^[0-9]{1,3}[mhdwMDW]$/;
 const SAFE_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 

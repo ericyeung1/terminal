@@ -75,13 +75,13 @@ async function startLocalServer() {
   // order every time, so the app lands on the same one again and its saved data is still there.
   for (let p = PREFERRED_PORT; p < PREFERRED_PORT + 20; p++) {
     try {
-      const { port } = await startServer({ port: p, host: '127.0.0.1', dataDir });
+      const { port } = await startServer({ port: p, host: '127.0.0.1', dataDir, smartMoney: true });
       return `http://127.0.0.1:${port}`;
     } catch (e) {
       console.warn(`Port ${p} is not available (${e.code || e.message}), trying the next one.`);
     }
   }
-  const { port } = await startServer({ port: 0, host: '127.0.0.1', dataDir });
+  const { port } = await startServer({ port: 0, host: '127.0.0.1', dataDir, smartMoney: true });
   return `http://127.0.0.1:${port}`;
 }
 

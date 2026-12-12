@@ -19,6 +19,7 @@
     "types/**/*.ts",
     "http/**/*.ts",
     "lib/**/*.ts",
+    "modules/**/*.ts",
     "test/**/*.ts",
     "public/js/embed-bridge.js",
     "public/js/timeframes.js"

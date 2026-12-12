@@ -8,6 +8,7 @@ export const FAVORITE_ACTIONS_KEY = 'favoriteActions';
 /** Market tools that normally live inside the desktop Tools ▾ menu (and mobile More sheet). */
 export const TOOLS_MENU_ACTION_IDS = Object.freeze([
   'sc-btn',
+  'sm-btn',
   'hm-btn',
   'nw-btn',
   'op-btn',

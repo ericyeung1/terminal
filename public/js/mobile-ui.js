@@ -194,7 +194,7 @@
     },
     {
       title: 'Market Tools',
-      items: [['tr-btn', 'Trade'], ['sc-btn', 'Screener'], ['nw-btn', 'News'], ['op-btn', 'Options'],
+      items: [['tr-btn', 'Trade'], ['sc-btn', 'Screener'], ['sm-btn', 'Smart Money'], ['nw-btn', 'News'], ['op-btn', 'Options'],
         ['hm-btn', 'Heatmap'], ['st-btn', 'Strategy'], ['ed-btn', 'Script editor'], ['fg-btn', 'Fear & Greed'], ['risk-btn', 'Risk calc']],
     },
     {
