@@ -17,12 +17,26 @@ export function createSystemRoutes({
     }
   }
 
+  function resolveShellUrl() {
+    const raw = String(process.env.ECOSYSTEM_SHELL_URL || '').trim();
+    if (!raw) return null;
+    try {
+      const u = new URL(raw);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : null;
+    } catch {
+      return null;
+    }
+  }
+
   function handleHealth(res) {
     const embedAllowedOrigins = getEmbedAllowedOrigins();
     const stratLabBaseUrl = resolveStratLabBaseUrl();
+    const ecosystemShellUrl = resolveShellUrl();
     return sendJson(res, 200, {
+      service: 'terminal',
       app: 'wickline',
       version: VERSION,
+      contractVersion: '1.0.0',
       apiVersion: 'v1',
       features: [
         'yahoo',
@@ -39,6 +53,7 @@ export function createSystemRoutes({
       modules: listModules(),
       ...(embedAllowedOrigins.length ? { embedAllowedOrigins } : {}),
       ...(stratLabBaseUrl ? { stratLabBaseUrl } : {}),
+      ...(ecosystemShellUrl ? { ecosystemShellUrl } : {}),
     });
   }
 

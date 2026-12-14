@@ -362,15 +362,25 @@ const handleDebug = createDebugRoutes({ logger, sendJson: sendPrivateJson });
 import { createAiRoutes } from './services/ai-routes.mjs';
 const handleAi = createAiRoutes({ logger, sendJson: sendPrivateJson });
 
+import { createEcosystemRoutes, getShellOrigin } from './services/ecosystem-routes.mjs';
+const { handleEcoSummary, handleExportBars, handleSignalsOverlay } = createEcosystemRoutes({ yahooChart });
+
 import { createSmartMoneyRoutes } from './services/smart-money-adapter.mjs';
+import { getEcoSsoMode, getOwnerSub, verifyEcoSessionToken } from './lib/eco-sso.mjs';
 function terminalPrincipal(req) {
   const configuredToken = String(process.env.TERMINAL_API_TOKEN || '').trim();
-  if (verifyBearerToken(req, configuredToken)) return 'service:bearer';
+  if (verifyBearerToken(req, configuredToken)) return getOwnerSub(process.env);
   const cookies = parseCookies(req.headers.cookie);
-  const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], getSessionSecret());
-  if (sess.ok && sess.sessionId) {
-    const digest = crypto.createHash('sha256').update(String(sess.sessionId)).digest('hex').slice(0, 16);
-    return `session:${digest}`;
+  const ssoMode = getEcoSsoMode(process.env);
+  if (ssoMode !== 'off' && cookies.eco_session) {
+    const eco = verifyEcoSessionToken(cookies.eco_session);
+    if (eco.ok) return getOwnerSub(process.env);
+  }
+  if (ssoMode !== 'required') {
+    const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], getSessionSecret());
+    if (sess.ok && sess.sessionId) {
+      return getOwnerSub(process.env);
+    }
   }
   return null;
 }
@@ -382,14 +392,40 @@ const handleSmartMoney = createSmartMoneyRoutes({
 });
 
 import { createSmartMoneyModule } from './modules/smart-money/index.ts';
+import { MultiChainLiveSignalProvider } from './modules/smart-money/adapters/live-multichain-provider.ts';
 const parseExportScopes = () => {
   const configured = process.env.SMART_MONEY_EXPORT_SCOPES;
-  if (configured === undefined) return [SMART_MONEY_SNAPSHOT_SCOPE];
-  return String(configured).split(',').map((scope) => scope.trim()).filter(Boolean);
+  const base = configured === undefined
+    ? [SMART_MONEY_SNAPSHOT_SCOPE]
+    : String(configured).split(',').map((scope) => scope.trim()).filter(Boolean);
+  const serviceScopes = String(process.env.TERMINAL_SERVICE_SCOPES || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const combined = new Set([...base, ...serviceScopes]);
+  if (combined.has('smart-money.snapshot.read')) {
+    combined.add(SMART_MONEY_SNAPSHOT_SCOPE);
+  }
+  return [...combined];
 };
+const liveSmartMoneyEnabled = /^(1|true|yes)$/i.test(String(process.env.SMART_MONEY_LIVE_PROVIDER || '').trim());
+let smartMoneyStoreRef = null;
+const smartMoneyProvider = liveSmartMoneyEnabled
+  ? new MultiChainLiveSignalProvider({
+      env: process.env,
+      logger,
+      getCustomWallets: () => (smartMoneyStoreRef ? smartMoneyStoreRef.listTrackedWallets() : []),
+    })
+  : undefined;
 const smartMoneyModule = createSmartMoneyModule({
-  env: process.env,
+  env: {
+    ...process.env,
+    ...(liveSmartMoneyEnabled && !process.env.SMART_MONEY_COLLECTOR_INTERVAL_MS
+      ? { SMART_MONEY_COLLECTOR_INTERVAL_MS: '60000' }
+      : {}),
+  },
   logger,
+  provider: smartMoneyProvider,
   sendJson: sendPrivateJson,
   principalFor: terminalPrincipal,
   authorizeExport: (req) => authorizeScopedRequest(req, {
@@ -425,6 +461,17 @@ async function handleSession(_url, req, res) {
         profile,
         csrfToken: deriveCsrfToken(sess.sessionId, secret),
       });
+    }
+    if (getEcoSsoMode(process.env) !== 'off' && cookies.eco_session) {
+      const eco = verifyEcoSessionToken(cookies.eco_session, { audience: 'terminal' });
+      if (eco.ok) {
+        return sendPrivateJson(res, 200, {
+          authenticated: true,
+          authType: 'eco_session',
+          profile,
+          sub: eco.claims.sub,
+        });
+      }
     }
     return sendPrivateJson(res, 200, { authenticated: false, profile });
   }
@@ -489,6 +536,11 @@ async function handleCommunity(url, _req, res) {
 
 // Single source of truth for API dispatch, allowed HTTP methods, 405+Allow, and security classes.
 const routeRegistry = createRouteRegistry([
+  // Ecosystem v1.0.0 routes
+  { id: 'eco-summary', pattern: '/api/eco/summary', methods: ['GET'], securityClass: 'public-market', handler: handleEcoSummary },
+  { id: 'eco-export-bars', pattern: '/api/export/bars', methods: ['GET'], securityClass: 'public-market', handler: handleExportBars },
+  { id: 'eco-signals-overlay', pattern: '/api/signals/overlay', methods: ['GET'], securityClass: 'private-read', handler: handleSignalsOverlay },
+
   // System & session
   { id: 'health', pattern: '/api/health', methods: ['GET'], securityClass: 'public-market', handler: (_u, _req, res) => handleHealth(res) },
   { id: 'test-connection', pattern: '/api/test/connection', methods: ['GET'], securityClass: 'public-market', handler: (_u, _req, res) => handleTestConnection(res) },
@@ -581,6 +633,22 @@ async function serveFile(filePath, res, req) {
     }
 
     let body = await readFile(filePath);
+    let effectiveCsp = PAGE_CSP;
+    if (extension === '.html') {
+      const shellOrigin = getShellOrigin();
+      if (shellOrigin) {
+        effectiveCsp = PAGE_CSP
+          .replace("script-src 'self'", `script-src 'self' ${shellOrigin}`)
+          .replace("connect-src 'self'", `connect-src 'self' ${shellOrigin}`);
+        let html = body.toString('utf8');
+        if (!html.includes('eco-app-switcher')) {
+          html = html
+            .replace('</head>', `  <script type="module" src="${shellOrigin}/eco/app-switcher.js"></script>\n</head>`)
+            .replace('</header>', `  <eco-app-switcher current="terminal"></eco-app-switcher>\n  </header>`);
+          body = Buffer.from(html, 'utf8');
+        }
+      }
+    }
     const headers = {
       'Content-Type': contentType,
       'Cache-Control': 'no-cache',
@@ -589,7 +657,7 @@ async function serveFile(filePath, res, req) {
       // The worker that runs user and community scripts may load only the app's own modules and
       // can't reach the network at all (no fetch, WebSocket or imports from other sites).
       ...(path.basename(filePath) === 'script-worker.js' ? { 'Content-Security-Policy': SCRIPT_WORKER_CSP } : {}),
-      ...(extension === '.html' ? { 'Content-Security-Policy': PAGE_CSP } : {}),
+      ...(extension === '.html' ? { 'Content-Security-Policy': effectiveCsp } : {}),
     };
 
     const acceptsGzip = /\bgzip\b/i.test(req.headers['accept-encoding'] || '');
@@ -647,8 +715,12 @@ async function routeRequest(req, res) {
       return sendJson(res, 404, { error: 'Not found' }, { origin: null });
     }
 
-    const isPublic = resolved.securityClass === 'public-market';
-    const corsOrigin = isPublic ? '*' : resolvePrivateCorsOrigin(req, allowedOrigins);
+    const isEcoSummary = url.pathname === '/api/eco/summary';
+    const isPublic = resolved.securityClass === 'public-market' && !isEcoSummary;
+    const shellOriginForSummary = isEcoSummary ? getShellOrigin() : null;
+    const corsOrigin = isEcoSummary
+      ? (shellOriginForSummary && req.headers.origin === shellOriginForSummary ? shellOriginForSummary : null)
+      : (isPublic ? '*' : resolvePrivateCorsOrigin(req, allowedOrigins));
     res._privateOrigin = isPublic ? null : corsOrigin;
     const allowList = [...new Set([...resolved.allowedMethods, 'OPTIONS'])].join(', ');
 
@@ -656,11 +728,12 @@ async function routeRequest(req, res) {
       const headers = {
         Allow: allowList,
         'Access-Control-Allow-Methods': allowList,
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Wickline, X-CSRF-Token',
+        'Access-Control-Allow-Headers': isEcoSummary ? 'Accept, X-Request-Id' : 'Content-Type, Authorization, X-Wickline, X-CSRF-Token',
         'Access-Control-Max-Age': '600',
       };
       if (corsOrigin) {
         headers['Access-Control-Allow-Origin'] = corsOrigin;
+        if (isEcoSummary) headers['Access-Control-Allow-Credentials'] = 'true';
         if (!isPublic) headers.Vary = 'Origin';
       }
       res.writeHead(204, headers);
@@ -771,6 +844,7 @@ export function startServer({ port = PORT, host = HOST, dataDir = null, smartMon
       const tryStartSmartMoney = async () => {
         try {
           await smartMoneyModule.start({ dataDir });
+          smartMoneyStoreRef = smartMoneyModule.store;
         } catch (error) {
           logger.error('smart money module failed to start', { error: error instanceof Error ? error.message : String(error) });
           retryTimer = setTimeout(() => { void tryStartSmartMoney(); }, 2000);

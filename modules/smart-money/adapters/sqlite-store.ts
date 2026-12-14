@@ -153,6 +153,17 @@ CREATE TABLE IF NOT EXISTS smart_money_collection_jobs (
   updated_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sm_jobs_status ON smart_money_collection_jobs (source_id, status);
+
+CREATE TABLE IF NOT EXISTS smart_money_tracked_wallets (
+  wallet_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  chain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  label TEXT NOT NULL,
+  category TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -739,6 +750,67 @@ export class SqliteSmartMoneyStore implements SmartMoneyStore {
       const signals = Number(this.stmt('DELETE FROM smart_money_signals WHERE available_at_ms < ?').run(cutoffMs).changes);
       this.stmt('DELETE FROM smart_money_signal_history WHERE available_at_ms < ?').run(cutoffMs);
       return { signals, alerts, jobs };
+    });
+  }
+
+  listTrackedWallets(): Array<{
+    walletId: string;
+    chain: string;
+    address: string;
+    label: string;
+    category: string;
+    isDefault: boolean;
+  }> {
+    const rows = this.stmt(
+      'SELECT wallet_id, chain, address, label, category, is_default FROM smart_money_tracked_wallets ORDER BY created_at_ms ASC',
+    ).all() as Row[];
+    return rows.map((r) => ({
+      walletId: String(r.wallet_id),
+      chain: String(r.chain),
+      address: String(r.address),
+      label: String(r.label),
+      category: String(r.category),
+      isDefault: Number(r.is_default ?? 0) === 1,
+    }));
+  }
+
+  upsertTrackedWallet(input: {
+    walletId: string;
+    tenantId: string;
+    chain: string;
+    address: string;
+    label: string;
+    category: string;
+    isDefault?: boolean;
+    nowMs: number;
+  }): void {
+    this.stmt(`
+      INSERT INTO smart_money_tracked_wallets (wallet_id, tenant_id, chain, address, label, category, is_default, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(wallet_id) DO UPDATE SET
+        chain = excluded.chain,
+        address = excluded.address,
+        label = excluded.label,
+        category = excluded.category
+    `).run(
+      input.walletId,
+      input.tenantId,
+      input.chain,
+      input.address,
+      input.label,
+      input.category,
+      input.isDefault ? 1 : 0,
+      input.nowMs,
+    );
+  }
+
+  deleteTrackedWallet(walletId: string): boolean {
+    return this.transaction(() => {
+      const removed = Number(
+        this.stmt('DELETE FROM smart_money_tracked_wallets WHERE wallet_id = ?').run(walletId).changes,
+      );
+      this.stmt('DELETE FROM smart_money_wallets WHERE wallet_id = ?').run(walletId);
+      return removed > 0;
     });
   }
 }

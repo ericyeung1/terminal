@@ -163,6 +163,9 @@ export class SmartMoneyCollector {
       this.nextAttemptAtMs = liveJob.nextAttemptAtMs;
     }
     this.stopScheduler = this.scheduler.every(this.intervalMs, () => { void this.tick(); });
+    if (this.provider && this.provider.sourceId !== 'smart-money-null') {
+      queueMicrotask(() => { void this.tick(); });
+    }
     this.logger.info('smart_money_collector_started', {
       ownerId: this.ownerId,
       fenceToken: this.fenceToken,
@@ -246,6 +249,16 @@ export class SmartMoneyCollector {
     await this.runLiveTick(nowMs);
     await this.runNextBackfillJob(nowMs);
     return this.health();
+  }
+
+  async triggerNow(): Promise<CollectorHealth> {
+    if (this.fenceToken == null) return this.health();
+    const nowMs = this.clock.nowMs();
+    if (this.lastTickAt != null && nowMs - this.lastTickAt < 5000) {
+      return this.health();
+    }
+    this.nextAttemptAtMs = 0;
+    return this.tick();
   }
 
   private async runLiveTick(nowMs: number): Promise<void> {

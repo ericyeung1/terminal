@@ -4,7 +4,7 @@
 // holds service keys and never persists operational state. Clicking a row targets the active
 // chart by canonical instrumentId.
 import { apiUrl } from './env.js';
-import { getCsrfToken } from './session.js';
+import { csrfHeaders, getCsrfToken } from './session.js';
 import { $, esc } from './util.js';
 import {
   buildSignalResearchLinks,
@@ -73,6 +73,8 @@ export class SmartMoneyPanel {
     this.lastPagination = { limit: PAGE_LIMIT, offset: 0, total: 0, hasMore: false };
 
     this.el.querySelector('#sm-close')?.addEventListener('click', () => this.close());
+    this.el.querySelector('#sm-pull-now')?.addEventListener('click', () => this.pullLiveNow());
+    this.el.querySelector('#sm-wallet-add')?.addEventListener('submit', (e) => this.addWallet(e));
     this.el.querySelectorAll('[data-sm-view]').forEach((btn) => {
       btn.addEventListener('click', () => this.setView(btn.dataset.smView));
     });
@@ -140,6 +142,8 @@ export class SmartMoneyPanel {
       btn.classList.toggle('on', btn.dataset.smView === this.view);
       btn.setAttribute('aria-selected', String(btn.dataset.smView === this.view));
     });
+    const addForm = this.el.querySelector('#sm-wallet-add');
+    if (addForm) addForm.hidden = this.view !== 'wallets';
   }
 
   syncPreferences(preferences) {
@@ -189,6 +193,7 @@ export class SmartMoneyPanel {
     const window = String($('#sm-filter-window')?.value || '').trim();
     const direction = String($('#sm-filter-direction')?.value || '').trim();
     const minScore = String($('#sm-filter-min')?.value || '').trim();
+    const chain = String($('#sm-filter-chain')?.value || '').trim();
     const pinnedOnly = Boolean($('#sm-filter-pinned')?.checked);
     const savedViewId = String(this.savedViewEl?.value || '').trim();
     const params = new URLSearchParams({ limit: String(PAGE_LIMIT), offset: String(this.offset) });
@@ -197,6 +202,7 @@ export class SmartMoneyPanel {
     if (window) params.set('window', window);
     if (direction) params.set('direction', direction);
     if (minScore) params.set('minScore', minScore);
+    if (chain && this.view === 'wallets') params.set('chain', chain);
     if (pinnedOnly) params.set('pinnedOnly', '1');
     if (savedViewId) params.set('savedViewId', savedViewId);
     return params;
@@ -248,7 +254,7 @@ export class SmartMoneyPanel {
       await getCsrfToken();
       const params = this.filters();
       const view = this.view;
-      const url = apiUrl(`api/smart-money/${view === 'ranking' ? 'rankings' : view}?${params.toString()}`);
+      const url = apiUrl(`api/modules/smart-money/${view}?${params.toString()}`);
       const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
       const data = await r.json().catch(() => null);
       if (seq !== this.requestSeq) return;
@@ -300,19 +306,21 @@ export class SmartMoneyPanel {
       const inst = w.instrumentId && isSafeInstrumentId(w.instrumentId) ? w.instrumentId : '';
       const pinned = isWalletPinned(w, pinnedList);
       const pinBadge = pinned ? ' <span class="sm-chip sm-pin">Pinned</span>' : '';
+      const chainBadge = w.chain ? `<span class="sm-chain-badge">${esc(w.chain)}</span>` : '—';
       const pos = w.positioning ? `<span class="sm-chip">${esc(w.positioning.label)} · ${confidencePct(w.positioning.confidence)}</span>` : '—';
+      const delBtn = !w.pinned ? ` <button type="button" class="sm-del-btn" data-sm-del-wallet="${esc(w.walletId)}" title="Remove wallet">×</button>` : '';
       return `<tr data-instrument="${esc(inst)}" data-pinned="${pinned ? '1' : '0'}" ${inst ? 'class="clickable" tabindex="0"' : ''}>
-        <td><b>${esc(w.label || w.walletId)}</b>${pinBadge}<small>${esc(w.walletId)}</small></td>
+        <td><b>${esc(w.label || w.walletId)}</b>${pinBadge}${delBtn}<small>${esc(w.address || w.walletId)}</small></td>
+        <td>${chainBadge}</td>
         <td>${esc((w.tags || []).join(', ') || '—')}</td>
         <td>${money(w.equityUsd)}</td>
         <td class="${toneClass(w.pnl24hUsd)}">${money(w.pnl24hUsd)}</td>
         <td class="${toneClass(w.netFlowUsd)}">${money(w.netFlowUsd)}</td>
-        <td>${w.winRate != null ? `${Math.round(Number(w.winRate) * 100)}%` : '—'}</td>
         <td>${pos}</td>
         <td>${when(w.availableAt)}</td>
       </tr>`;
     });
-    if (!this.table(['Wallet', 'Tags', 'Equity', '24h PnL', 'Net flow', 'Win rate', 'Inferred positioning', 'Available'], rows)) this.empty('wallets');
+    if (!this.table(['Wallet', 'Chain', 'Tags', 'Equity', '24h PnL', 'Net flow', 'Inferred positioning', 'Available'], rows)) this.empty('wallets');
   }
 
   renderSignals(data) {
@@ -381,7 +389,57 @@ export class SmartMoneyPanel {
     }
   }
 
+  async pullLiveNow() {
+    try {
+      const headers = await csrfHeaders();
+      await fetch(apiUrl('api/modules/smart-money/refresh'), { method: 'POST', credentials: 'same-origin', headers });
+      await this.load();
+    } catch {
+      await this.load();
+    }
+  }
+
+  async addWallet(e) {
+    e.preventDefault();
+    const chain = String($('#sm-add-chain')?.value || 'ETH').trim();
+    const address = String($('#sm-add-address')?.value || '').trim();
+    const label = String($('#sm-add-label')?.value || '').trim();
+    if (!address || !label) return;
+    try {
+      const headers = await csrfHeaders({ 'Content-Type': 'application/json' });
+      const r = await fetch(apiUrl('api/modules/smart-money/wallets'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({ chain, address, label }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error || `HTTP ${r.status}`);
+      if ($('#sm-add-address')) $('#sm-add-address').value = '';
+      if ($('#sm-add-label')) $('#sm-add-label').value = '';
+      await this.load();
+    } catch (err) {
+      this.statusEl.className = 'sm-status warn';
+      this.statusEl.innerHTML = `<b>Wallet add failed</b><i>${esc(err.message || String(err))}</i>`;
+    }
+  }
+
   onClick(e) {
+    const delBtn = e.target.closest('button[data-sm-del-wallet]');
+    if (delBtn) {
+      e.stopPropagation();
+      const walletId = delBtn.dataset.smDelWallet;
+      if (walletId) {
+        csrfHeaders().then((headers) =>
+          fetch(apiUrl(`api/modules/smart-money/wallets?walletId=${encodeURIComponent(walletId)}`), {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers,
+          }),
+        ).then(() => this.load()).catch(() => {});
+      }
+      return;
+    }
     const pageBtn = e.target.closest('button[data-sm-page]');
     if (pageBtn) {
       if (pageBtn.dataset.smPage === 'prev') this.offset = Math.max(0, this.offset - PAGE_LIMIT);

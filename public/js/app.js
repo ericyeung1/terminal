@@ -2420,6 +2420,11 @@ if (EMBED_CFG.tf && tfIdOf(EMBED_CFG.tf) && activeView) {
 if (EMBED_CFG.replayTime && activeView) {
   activeView.setReplayTimestamp?.(EMBED_CFG.replayTime);
 }
+if (EMBED_CFG.view === 'smart-money') smartMoney.open();
+else if (EMBED_CFG.view === 'screener') screener.open();
+else if (EMBED_CFG.view === 'heatmap') heatmap.open();
+else if (EMBED_CFG.view === 'news') newsPanel.open();
+else if (EMBED_CFG.view === 'options') optionsPanel.open();
 renderResearchContextBar();
 const applyDetectedMode = (mode) => {
   modeNow = mode;

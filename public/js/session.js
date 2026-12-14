@@ -22,9 +22,12 @@ export async function getCsrfToken(force = false) {
       const r = await fetch('/api/session', { cache: 'no-store', credentials: 'same-origin' });
       if (r.ok) {
         const d = await r.json().catch(() => null);
-        if (d?.authenticated && typeof d.csrfToken === 'string' && d.csrfToken) {
-          cachedCsrfToken = d.csrfToken;
-          return cachedCsrfToken;
+        if (d?.authenticated) {
+          if (typeof d.csrfToken === 'string' && d.csrfToken) {
+            cachedCsrfToken = d.csrfToken;
+            return cachedCsrfToken;
+          }
+          if (d.authType === 'eco_session') return null;
         }
       }
       const created = await fetch('/api/session', {

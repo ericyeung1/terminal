@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
+import { getEcoSsoMode, verifyEcoSessionToken } from '../lib/eco-sso.mjs';
 
 export type RouteSecurityClass =
   | 'public-market'
@@ -367,6 +368,14 @@ export function evaluateRequestAuth(
       }
     }
     return { ok: true, authType: 'session', sessionId: sess.sessionId };
+  }
+
+  // 3. Ecosystem Shell SSO cookie (`eco_session`) when ECOSYSTEM_SSO is optional or required
+  if (getEcoSsoMode(process.env) !== 'off' && cookies.eco_session) {
+    const eco = verifyEcoSessionToken(cookies.eco_session, { audience: 'terminal' });
+    if (eco.ok) {
+      return { ok: true, authType: 'session', sessionId: `eco:${eco.claims.sub}` };
+    }
   }
 
   return { ok: false, status: 401, reason: 'Authentication required.' };

@@ -27,11 +27,15 @@ export class MemoryCache {
   }
 
   set(key, value, ttlMs = this.defaultTtlMs) {
-    if (this.entries.size >= this.limit) {
+    if (this.entries.has(key)) {
+      this.entries.delete(key);
+    } else if (this.entries.size >= this.limit && this.limit > 0) {
       const oldestKey = this.entries.keys().next().value;
-      this.entries.delete(oldestKey);
+      if (oldestKey !== undefined) this.entries.delete(oldestKey);
     }
-    this.entries.set(key, { value, expiresAt: Date.now() + ttlMs });
+    if (this.limit > 0) {
+      this.entries.set(key, { value, expiresAt: Date.now() + ttlMs });
+    }
     metrics.setGauge('cache_entries', this.entries.size, { namespace: this.namespace });
   }
 

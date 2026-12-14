@@ -393,32 +393,68 @@ export async function streamLiterouteChat(
     if (hooks.signal) hooks.signal.removeEventListener('abort', onExternalAbort);
   };
 
+  const appUserId = String(request.userAttribution || process.env.ECOSYSTEM_OWNER_SUB || 'owner').slice(0, 128);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream, application/json',
     Authorization: `Bearer ${config.apiKey}`,
     'X-Request-Id': request.requestId,
-    'X-Terminal-Client': 'wickline-terminal',
+    'X-App-User-Id': appUserId,
   };
-  if (request.userAttribution) {
-    headers['X-Terminal-User'] = String(request.userAttribution).slice(0, 80);
-  }
 
   const maxTokens = Math.min(Math.max(Number(request.maxTokens) || DEFAULT_MAX_TOKENS, 32), 2048);
 
   try {
-    // Exactly ONE upstream POST attempt — never retry POST automatically.
-    const res = await fetchImpl(config.endpoint, {
+    // Exactly ONE upstream POST attempt — except single fallback to terminal-assistant on 403 alias_not_allowed.
+    let activeModel = request.model;
+    let res = await fetchImpl(config.endpoint, {
       method: 'POST',
       headers,
       signal: controller.signal,
       body: JSON.stringify({
-        model: request.model,
+        model: activeModel,
         max_tokens: maxTokens,
         stream: true,
         messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
       }),
     });
+
+    if (res.status === 403 && (activeModel === 'terminal-fast' || activeModel === 'terminal-deep')) {
+      const errText = await res.text().catch(() => '');
+      let errCode = '';
+      try {
+        const parsed = JSON.parse(errText) as { error?: { code?: string }; code?: string };
+        errCode = String(parsed?.error?.code || parsed?.code || '');
+      } catch {
+        // ignore parse error
+      }
+      if (errCode === 'alias_not_allowed') {
+        if (!(globalThis as Record<string, unknown>).__ecoAliasFallbackWarned) {
+          (globalThis as Record<string, unknown>).__ecoAliasFallbackWarned = true;
+          console.warn(`[literoute-client] Alias "${activeModel}" not allowed (403 alias_not_allowed); falling back to "terminal-assistant".`);
+        }
+        activeModel = 'terminal-assistant';
+        res = await fetchImpl(config.endpoint, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: activeModel,
+            max_tokens: maxTokens,
+            stream: true,
+            messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
+          }),
+        });
+      } else {
+        throw mapUpstreamHttpError(
+          res.status,
+          errText,
+          res.headers?.get?.('retry-after') || null,
+          res.headers?.get?.('x-request-id') || null,
+          config.apiKey,
+        );
+      }
+    }
 
     clearConnectTimer();
     const upstreamRequestId = res.headers?.get?.('x-request-id') || null;

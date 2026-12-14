@@ -4380,3 +4380,8 @@ body:not(.nav-collapsed) .sb-collapse-btn svg { transform: rotate(180deg); }
   .sm-filters input#sm-filter-instrument { width: 130px; }
   .sm-status small { display: none; }
 }
+
+.sm-chain-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; background: rgba(59,130,246,0.16); color: #93c5fd; border: 1px solid rgba(59,130,246,0.3); }
+.sm-wallet-add { border-top: 1px solid var(--border); padding-top: 6px; }
+.sm-del-btn { background: transparent; border: 0; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 4px; }
+.sm-del-btn:hover { color: #f87171; }

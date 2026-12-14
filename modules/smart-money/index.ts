@@ -9,6 +9,7 @@ import type { ModuleDefinition } from '../../http/module-registry.ts';
 import { SMART_MONEY_ALGORITHM_VERSION } from './domain/signals.ts';
 import { SqliteSmartMoneyStore } from './adapters/sqlite-store.ts';
 import { IntervalScheduler, NullSignalProvider, SystemClock } from './adapters/runtime.ts';
+import { isValidChainAddress, SUPPORTED_WALLET_CHAINS, type MultiChainLiveSignalProvider } from './adapters/live-multichain-provider.ts';
 import { SmartMoneyApplication } from './application/service.ts';
 import { CollectorLeaseUnavailableError, SmartMoneyCollector, type FailedJobSummary } from './application/collector.ts';
 import type { Clock, Logger, Scheduler, SignalProvider, SmartMoneyStore } from './application/ports.ts';
@@ -162,6 +163,44 @@ export function createSmartMoneyModule(options: SmartMoneyModuleOptions) {
       algorithmVersion: SMART_MONEY_ALGORITHM_VERSION,
       feedSourceId: provider?.sourceId || 'smart-money-null',
       synthetic: !providerLive,
+      collectorTenantId: tenantId,
+      listFlowMetrics: (filters) => {
+        const p = provider as MultiChainLiveSignalProvider | null;
+        return typeof p?.getFlowMetrics === 'function' ? p.getFlowMetrics(filters) : { rows: [], total: 0 };
+      },
+      getWarnings: () => {
+        const p = provider as MultiChainLiveSignalProvider | null;
+        return typeof p?.getWarnings === 'function' ? p.getWarnings() : [];
+      },
+      addTrackedWallet: async ({ chain, address, label, category }) => {
+        const c = String(chain || '').toUpperCase();
+        if (!SUPPORTED_WALLET_CHAINS.includes(c as (typeof SUPPORTED_WALLET_CHAINS)[number])) {
+          throw new Error(`Unsupported chain "${chain}".`);
+        }
+        if (!isValidChainAddress(c, address)) {
+          throw new Error(`Invalid ${c} wallet address format.`);
+        }
+        const cleanLabel = String(label || '').trim().slice(0, 80) || `${c} Wallet`;
+        const walletId = `custom-${c.toLowerCase()}-${address.slice(0, 8).toLowerCase()}-${randomUUID().slice(0, 6)}`;
+        store?.upsertTrackedWallet({
+          walletId,
+          tenantId,
+          chain: c,
+          address: address.trim(),
+          label: cleanLabel,
+          category: category || 'Custom',
+          isDefault: false,
+          nowMs: clock.nowMs(),
+        });
+        if (collector) void collector.triggerNow();
+        return { walletId, chain: c, address: address.trim(), label: cleanLabel, category: category || 'Custom' };
+      },
+      deleteTrackedWallet: async (walletId) => {
+        return store ? store.deleteTrackedWallet(walletId) : false;
+      },
+      triggerRefresh: async () => {
+        return collector ? collector.triggerNow() : health();
+      },
     };
   }
 

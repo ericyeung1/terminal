@@ -8,6 +8,7 @@ const SAFE_SYMBOL_RE = /^[A-Z0-9._:/^-]{1,48}$/;
 const SAFE_TF_RE = /^[0-9]{1,3}[mhdwMDW]$/;
 const SAFE_INSTRUMENT_ID_RE = /^[a-z][a-z0-9_-]{0,15}:[a-z0-9._-]{1,32}:[A-Za-z0-9._:/^-]{1,64}$/;
 const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SAFE_WORKSPACE_VIEWS = new Set(['workspace', 'smart-money', 'screener', 'heatmap', 'news', 'options', 'replay']);
 
 /** @type {Record<string, string>} */
 const VENUE_TO_PROVIDER_PREFIX = {
@@ -26,6 +27,7 @@ const VENUE_TO_PROVIDER_PREFIX = {
   bybit: 'BYBIT',
   okx: 'OKX',
   oanda: 'OANDA',
+  hyperliquid: 'BINANCEF',
 };
 
 /**
@@ -133,7 +135,17 @@ export function parseWorkspaceLink(pathname = '/', search = '') {
 
   const rawSym = (p.get('s') || p.get('symbol') || '').trim().toUpperCase();
   const legacySym = SAFE_SYMBOL_RE.test(rawSym) ? rawSym : null;
-  const symbol = (instrumentId ? resolveCanonicalInstrumentId(instrumentId) : null) || legacySym;
+  const bareInstSym = !instrumentId && !legacySym && rawInst
+    ? (() => {
+        const upper = rawInst.toUpperCase();
+        if (!SAFE_SYMBOL_RE.test(upper)) return null;
+        return upper.includes(':') ? upper : `YAHOO:${upper}`;
+      })()
+    : null;
+  const symbol = (instrumentId ? resolveCanonicalInstrumentId(instrumentId) : null) || legacySym || bareInstSym;
+
+  const rawView = (p.get('view') || '').trim().toLowerCase();
+  const view = SAFE_WORKSPACE_VIEWS.has(rawView) ? rawView : null;
 
   const rawTf = (p.get('tf') || '').trim();
   const tf = SAFE_TF_RE.test(rawTf) ? rawTf : null;
@@ -158,6 +170,7 @@ export function parseWorkspaceLink(pathname = '/', search = '') {
     embed,
     instrumentId,
     symbol,
+    view,
     tf,
     style,
     mode,

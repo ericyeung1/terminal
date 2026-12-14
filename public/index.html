@@ -217,9 +217,32 @@
             <option value="put_call_ratio">Put/call</option><option value="perp_basis">Perp basis</option>
           </select>
         </label>
+        <label>Chain
+          <select id="sm-filter-chain" name="chain">
+            <option value="">All chains</option>
+            <option value="BTC">BTC</option><option value="ETH">ETH</option><option value="SOL">SOL</option>
+            <option value="HYPERLIQUID">HYPERLIQUID</option><option value="BASE">BASE</option><option value="ARB">ARB</option>
+            <option value="OP">OP</option><option value="POLYGON">POLYGON</option><option value="AVAX">AVAX</option>
+            <option value="BSC">BSC</option><option value="SUI">SUI</option><option value="TON">TON</option><option value="TRON">TRON</option>
+          </select>
+        </label>
         <label>Min score <input id="sm-filter-min" name="minScore" type="number" min="0" max="1" step="0.05" placeholder="0"></label>
         <label class="sm-check"><input id="sm-filter-pinned" name="pinnedOnly" type="checkbox"> Pinned only</label>
         <button class="tb-btn" type="submit">Refresh</button>
+        <button id="sm-pull-now" class="tb-btn" type="button" title="Pull fresh live data from all chains">Pull live</button>
+      </form>
+      <form id="sm-wallet-add" class="sm-filters sm-wallet-add" hidden autocomplete="off">
+        <label>Chain
+          <select id="sm-add-chain" name="chain">
+            <option value="ETH">ETH</option><option value="BTC">BTC</option><option value="SOL">SOL</option>
+            <option value="HYPERLIQUID">HYPERLIQUID</option><option value="BASE">BASE</option><option value="ARB">ARB</option>
+            <option value="OP">OP</option><option value="POLYGON">POLYGON</option><option value="AVAX">AVAX</option>
+            <option value="BSC">BSC</option><option value="SUI">SUI</option><option value="TON">TON</option><option value="TRON">TRON</option>
+          </select>
+        </label>
+        <label>Address <input id="sm-add-address" name="address" placeholder="0x... / bc1... / Solana..." required spellcheck="false"></label>
+        <label>Label <input id="sm-add-label" name="label" placeholder="Whale name" required></label>
+        <button class="tb-btn" type="submit">+ Track wallet</button>
       </form>
       <div id="sm-status" class="sm-status" role="status" aria-live="polite"></div>
       <div id="sm-body" class="sm-body"></div>

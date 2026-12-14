@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ModuleRouteSpec } from '../../../http/module-registry.ts';
 import { SAFE_INSTRUMENT_ID_RE } from '../../../types/contracts.ts';
+import type { SmartMoneyFlowMetric } from '../../../types/smart-money.ts';
 import type { SmartMoneyApplication } from '../application/service.ts';
 import type { Clock, SignalFilters, SmartMoneyStore, WalletFilters } from '../application/ports.ts';
 import { SNAPSHOT_KIND, SnapshotRequestError, type SnapshotExportParams } from '../application/snapshots.ts';
@@ -18,6 +19,18 @@ export interface SmartMoneyHttpContext {
   algorithmVersion: string;
   feedSourceId: string;
   synthetic: boolean;
+  collectorTenantId?: string;
+  listFlowMetrics?: (filters: {
+    instrumentId?: string;
+    metric?: string;
+    window?: string;
+    limit: number;
+    offset: number;
+  }) => { rows: SmartMoneyFlowMetric[]; total: number };
+  getWarnings?: () => string[];
+  addTrackedWallet?: (input: { chain: string; address: string; label: string; category?: string }) => Promise<unknown>;
+  deleteTrackedWallet?: (walletId: string) => Promise<boolean>;
+  triggerRefresh?: () => Promise<unknown>;
 }
 
 export interface SmartMoneyExportAuthorization {
@@ -154,8 +167,8 @@ export function createSmartMoneyHttpRoutes({
     const ageMs = availableMs == null ? null : Math.max(0, nowMs - availableMs);
     const stale = ageMs == null ? true : ageMs > ctx.staleMs;
     return {
-      id: 'smart-money-module',
-      label: 'Terminal Smart Money',
+      id: ctx.feedSourceId === 'smart-money-multichain-live' ? 'smart-money-multichain-live' : 'smart-money-module',
+      label: ctx.feedSourceId === 'smart-money-multichain-live' ? 'Terminal Multi-Chain Smart Money' : 'Terminal Smart Money',
       status: feed ? (stale ? 'stale' : 'ok') : 'degraded',
       asOf: feed?.lastAvailableAt || ctx.clock.nowIso(),
       fetchedAt: ctx.clock.nowIso(),
@@ -163,6 +176,29 @@ export function createSmartMoneyHttpRoutes({
       reason: feed ? (stale ? 'Collector feed is older than the staleness threshold.' : undefined) : 'No collector feed has been recorded yet.',
     };
   };
+
+  const readJsonBody = (req: IncomingMessage, maxBytes = 8192): Promise<Record<string, unknown>> =>
+    new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      req.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          reject(new Error('Request body too large.'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        try {
+          const text = Buffer.concat(chunks).toString('utf8').trim();
+          resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {});
+        } catch {
+          reject(new Error('Invalid JSON body.'));
+        }
+      });
+      req.on('error', reject);
+    });
 
   const envelope = (
     ctx: SmartMoneyHttpContext,
@@ -176,7 +212,7 @@ export function createSmartMoneyHttpRoutes({
     source: sourceFor(ctx),
     filters,
     pagination: { ...pagination, hasMore: pagination.offset + pagination.limit < pagination.total },
-    warnings: [],
+    warnings: ctx.getWarnings?.() ?? [],
     ...data,
   });
 
@@ -202,7 +238,10 @@ export function createSmartMoneyHttpRoutes({
       sendJson(res, 400, { error: parsed.error, code: parsed.code });
       return true;
     }
-    const page = auth.ctx.application.signals.list(auth.tenant, parsed);
+    let page = auth.ctx.application.signals.list(auth.tenant, parsed);
+    if (page.total === 0 && auth.ctx.collectorTenantId && auth.ctx.collectorTenantId !== auth.tenant) {
+      page = auth.ctx.application.signals.list(auth.ctx.collectorTenantId, parsed);
+    }
     sendJson(res, 200, envelope(auth.ctx, 'signals', parsed, { limit: parsed.limit, offset: parsed.offset, total: page.total }, { signals: page.rows }));
     return true;
   };
@@ -215,7 +254,10 @@ export function createSmartMoneyHttpRoutes({
       sendJson(res, 400, { error: parsed.error, code: parsed.code });
       return true;
     }
-    const page = auth.ctx.application.wallets.list(auth.tenant, parsed);
+    let page = auth.ctx.application.wallets.list(auth.tenant, parsed);
+    if (page.total === 0 && auth.ctx.collectorTenantId && auth.ctx.collectorTenantId !== auth.tenant) {
+      page = auth.ctx.application.wallets.list(auth.ctx.collectorTenantId, parsed);
+    }
     sendJson(res, 200, envelope(auth.ctx, 'wallets', parsed, { limit: parsed.limit, offset: parsed.offset, total: page.total }, { wallets: page.rows }));
     return true;
   };
@@ -230,7 +272,10 @@ export function createSmartMoneyHttpRoutes({
       sendJson(res, 400, { error: 'minScore must be between 0 and 1.', code: 'invalid_min_score' });
       return true;
     }
-    const ranking = auth.ctx.application.ranking.live(auth.tenant, { limit, minScore });
+    let ranking = auth.ctx.application.ranking.live(auth.tenant, { limit, minScore });
+    if (ranking.length === 0 && auth.ctx.collectorTenantId && auth.ctx.collectorTenantId !== auth.tenant) {
+      ranking = auth.ctx.application.ranking.live(auth.ctx.collectorTenantId, { limit, minScore });
+    }
     sendJson(res, 200, envelope(auth.ctx, 'ranking', { minScore }, { limit, offset: 0, total: ranking.length }, { ranking }));
     return true;
   };
@@ -305,11 +350,23 @@ export function createSmartMoneyHttpRoutes({
     if (!auth) return true;
     const params = parseSnapshotParams(url.searchParams);
     try {
-      const snapshot = auth.ctx.application.snapshots.export(auth.tenant, {
+      let snapshot = auth.ctx.application.snapshots.export(auth.tenant, {
         ...params,
         synthetic: auth.ctx.synthetic,
         sourceId: auth.ctx.feedSourceId,
       });
+      if (
+        snapshot.coverage.signalCount === 0 &&
+        snapshot.coverage.walletCount === 0 &&
+        auth.ctx.collectorTenantId &&
+        auth.ctx.collectorTenantId !== auth.tenant
+      ) {
+        snapshot = auth.ctx.application.snapshots.export(auth.ctx.collectorTenantId, {
+          ...params,
+          synthetic: auth.ctx.synthetic,
+          sourceId: auth.ctx.feedSourceId,
+        });
+      }
       res.setHeader('Cache-Control', 'no-store');
       sendJson(res, 200, snapshot);
     } catch (error) {
@@ -322,11 +379,77 @@ export function createSmartMoneyHttpRoutes({
     return true;
   };
 
+  const handleFlow: ModuleRouteSpec['handler'] = (url, req, res) => {
+    const auth = requireContext(req, res);
+    if (!auth) return true;
+    const limit = intParam(url.searchParams, 'limit', 25, 1, 100);
+    const offset = intParam(url.searchParams, 'offset', 0, 0, 100000);
+    const instrumentId = String(url.searchParams.get('instrumentId') || '').trim() || undefined;
+    const metric = String(url.searchParams.get('metric') || '').trim() || undefined;
+    const window = String(url.searchParams.get('window') || '').trim() || undefined;
+    const result = auth.ctx.listFlowMetrics
+      ? auth.ctx.listFlowMetrics({ instrumentId, metric, window, limit, offset })
+      : { rows: [], total: 0 };
+    sendJson(res, 200, envelope(auth.ctx, 'flow', { instrumentId, metric, window }, { limit, offset, total: result.total }, { flow: result.rows }));
+    return true;
+  };
+
+  const handleAddWallet: ModuleRouteSpec['handler'] = async (_url, req, res) => {
+    const auth = requireContext(req, res);
+    if (!auth) return true;
+    if (!auth.ctx.addTrackedWallet) {
+      sendJson(res, 501, { error: 'Wallet tracking is not enabled on this provider.' });
+      return true;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const chain = String(body.chain || '').trim().toUpperCase();
+      const address = String(body.address || '').trim();
+      const label = String(body.label || '').trim();
+      const category = body.category ? String(body.category).trim() : undefined;
+      const wallet = await auth.ctx.addTrackedWallet({ chain, address, label, category });
+      sendJson(res, 201, { ok: true, wallet });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : 'Invalid wallet payload.' });
+    }
+    return true;
+  };
+
+  const handleDeleteWallet: ModuleRouteSpec['handler'] = async (url, req, res) => {
+    const auth = requireContext(req, res);
+    if (!auth) return true;
+    if (!auth.ctx.deleteTrackedWallet) {
+      sendJson(res, 501, { error: 'Wallet tracking is not enabled on this provider.' });
+      return true;
+    }
+    const walletId = String(url.searchParams.get('walletId') || '').trim();
+    if (!walletId) {
+      sendJson(res, 400, { error: 'walletId query parameter is required.' });
+      return true;
+    }
+    const deleted = await auth.ctx.deleteTrackedWallet(walletId);
+    sendJson(res, 200, { ok: true, deleted });
+    return true;
+  };
+
+  const handleRefresh: ModuleRouteSpec['handler'] = async (_url, req, res) => {
+    const auth = requireContext(req, res);
+    if (!auth) return true;
+    const health = auth.ctx.triggerRefresh ? await auth.ctx.triggerRefresh() : auth.ctx.health();
+    sendJson(res, 200, { ok: true, health });
+    return true;
+  };
+
   return [
     { path: '/api/modules/smart-money/health', method: 'GET', securityClass: 'private-read', handler: handleHealth },
     { path: '/api/modules/smart-money/signals', method: 'GET', securityClass: 'private-read', handler: handleSignals },
     { path: '/api/modules/smart-money/wallets', method: 'GET', securityClass: 'private-read', handler: handleWallets },
+    { path: '/api/modules/smart-money/wallets', method: 'POST', securityClass: 'private-mutation', handler: handleAddWallet },
+    { path: '/api/modules/smart-money/wallets', method: 'DELETE', securityClass: 'private-mutation', handler: handleDeleteWallet },
+    { path: '/api/modules/smart-money/flow', method: 'GET', securityClass: 'private-read', handler: handleFlow },
     { path: '/api/modules/smart-money/ranking', method: 'GET', securityClass: 'private-read', handler: handleRanking },
+    { path: '/api/modules/smart-money/rankings', method: 'GET', securityClass: 'private-read', handler: handleRanking },
+    { path: '/api/modules/smart-money/refresh', method: 'POST', securityClass: 'private-mutation', handler: handleRefresh },
     { path: '/api/modules/smart-money/stream', method: 'GET', securityClass: 'private-read', handler: handleStream },
     { path: '/api/modules/smart-money/snapshots', method: 'GET', securityClass: 'private-read', handler: handleSnapshotCatalog },
     { path: '/api/modules/smart-money/snapshots/export', method: 'GET', securityClass: 'private-read', handler: handleSnapshotExport },

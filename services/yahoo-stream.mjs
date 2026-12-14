@@ -6,6 +6,7 @@ export function createYahooStream({ onServerProxyChange, CORS, moomooOAuthStream
       this.ws = null;
       this.refs = new Map();   // symbol -> number of subscribed browsers
       this.clients = new Set();
+      this.symbolClients = new Map();
       this.retry = 0;
       this.idleTimer = null;
     }
@@ -17,6 +18,9 @@ export function createYahooStream({ onServerProxyChange, CORS, moomooOAuthStream
         const n = this.refs.get(s) || 0;
         this.refs.set(s, n + 1);
         if (!n) fresh.push(s);
+        let set = this.symbolClients.get(s);
+        if (!set) { set = new Set(); this.symbolClients.set(s, set); }
+        set.add(client);
       }
       clearTimeout(this.idleTimer);
       if (!this.ws) this.connect();
@@ -29,6 +33,11 @@ export function createYahooStream({ onServerProxyChange, CORS, moomooOAuthStream
       for (const s of client.symbols) {
         const n = (this.refs.get(s) || 1) - 1;
         if (n <= 0) { this.refs.delete(s); gone.push(s); } else this.refs.set(s, n);
+        const set = this.symbolClients.get(s);
+        if (set) {
+          set.delete(client);
+          if (!set.size) this.symbolClients.delete(s);
+        }
       }
       if (gone.length && this.ws?.readyState === 1) this.ws.send(JSON.stringify({ unsubscribe: gone }));
       if (!this.refs.size) {
@@ -67,7 +76,8 @@ export function createYahooStream({ onServerProxyChange, CORS, moomooOAuthStream
           return;
         }
         if (!tick.s || !Number.isFinite(tick.p)) return;
-        for (const c of this.clients) if (c.symbols.has(tick.s)) c.send(tick);
+        const targets = this.symbolClients.get(tick.s);
+        if (targets) for (const c of targets) c.send(tick);
       };
       ws.onclose = () => {
         if (this.ws !== ws) return;
@@ -92,11 +102,13 @@ export function createYahooStream({ onServerProxyChange, CORS, moomooOAuthStream
       ...CORS,
     });
     res.write('retry: 3000\n\n');
+    let closed = false;
     const client = { symbols, send: (tick) => res.write(`data: ${JSON.stringify(tick)}\n\n`) };
-    moomooOAuthStreamer.isConfigured().then(ok => { if (ok) moomooOAuthStreamer.attach(client); });
+    moomooOAuthStreamer.isConfigured().then(ok => { if (ok && !closed) moomooOAuthStreamer.attach(client); });
     streamer.attach(client);
     const ping = setInterval(() => res.write(': ping\n\n'), 20000);
     req.on('close', () => {
+      closed = true;
       clearInterval(ping);
       moomooOAuthStreamer.detach(client);
       streamer.detach(client);

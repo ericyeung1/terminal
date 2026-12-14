@@ -4,6 +4,7 @@ export class MoomooOAuthStreamer {
     this.ws = null;
     this.refs = new Map();
     this.clients = new Set();
+    this.symbolClients = new Map();
     this.authenticated = false;
     this.retry = 0;
     this.idleTimer = null;
@@ -36,6 +37,12 @@ export class MoomooOAuthStreamer {
       const n = this.refs.get(s) || 0;
       this.refs.set(s, n + 1);
       if (!n) fresh.push(s);
+      const norm = s.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
+      for (const key of new Set([norm, s.toUpperCase()])) {
+        let set = this.symbolClients.get(key);
+        if (!set) { set = new Set(); this.symbolClients.set(key, set); }
+        set.add({ client, sub: s });
+      }
     }
     clearTimeout(this.idleTimer);
     if (!this.ws || this.ws.readyState > 1) this.connect();
@@ -48,6 +55,14 @@ export class MoomooOAuthStreamer {
     for (const s of client.symbols) {
       const n = (this.refs.get(s) || 1) - 1;
       if (n <= 0) { this.refs.delete(s); gone.push(s); } else this.refs.set(s, n);
+      const norm = s.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
+      for (const key of new Set([norm, s.toUpperCase()])) {
+        const set = this.symbolClients.get(key);
+        if (set) {
+          for (const entry of set) if (entry.client === client) set.delete(entry);
+          if (!set.size) this.symbolClients.delete(key);
+        }
+      }
     }
     if (gone.length && this.ws?.readyState === 1 && this.authenticated) this.unsubscribeSymbols(gone);
     if (!this.refs.size) {
@@ -96,11 +111,10 @@ export class MoomooOAuthStreamer {
             const symbol = rawSymbol.replace(/^US\./, '').toUpperCase();
             const fullCode = rawSymbol.toUpperCase();
             const emitTick = (baseTick) => {
-              for (const c of this.clients) {
-                for (const sub of c.symbols) {
-                  const norm = sub.replace(/^MOOMOO:/i, '').replace(/^US\./i, '').toUpperCase();
-                  if (norm === symbol || sub.toUpperCase() === fullCode) c.send({ ...baseTick, s: sub });
-                }
+              const targets = this.symbolClients.get(symbol) || this.symbolClients.get(fullCode);
+              if (!targets) return;
+              for (const { client, sub } of targets) {
+                client.send({ ...baseTick, s: sub });
               }
             };
             const price = Number(d.last_price || d.price || d.cur_price || 0);
@@ -160,7 +174,7 @@ export function createMoomooStream({ MoomooOAuthStreamer, moomooOAuth, CORS }) {
 
   function handleMoomooStream(url, req, res) {
     const symbols = new Set((url.searchParams.get('symbols') || '').split(',').map((s) => s.trim().replace(/^US\./i, '').toUpperCase()).filter(Boolean).slice(0, 100));
-    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', ...CORS });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write('retry: 3000\n\n');
     const client = { symbols, send: (tick) => res.write(`data: ${JSON.stringify(tick)}\n\n`) };
     moomooOAuthStreamer.attach(client);
