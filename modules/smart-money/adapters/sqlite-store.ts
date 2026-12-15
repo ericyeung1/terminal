@@ -2,6 +2,7 @@
 // Uses Node's built-in node:sqlite so no new dependency is introduced. Unique constraints
 // enforce event dedupe, tenant-scoped wallet identity, and alert idempotency.
 import { mkdirSync } from 'node:fs';
+import os from 'node:os';
 import { dirname } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import {
@@ -182,6 +183,27 @@ function isBusyError(error: unknown): boolean {
   return /SQLITE_BUSY|database is locked/i.test(text);
 }
 
+/**
+ * Returns true only when `ownerId` matches `${hostname}:${pid}:...` on the current host and
+ * the OS confirms that PID no longer exists (`ESRCH`), indicating an abrupt crash/SIGKILL.
+ */
+function isDeadLocalOwner(ownerId: string): boolean {
+  const prefix = `${os.hostname()}:`;
+  if (!ownerId.startsWith(prefix)) return false;
+  const rest = ownerId.slice(prefix.length);
+  const sep = rest.indexOf(':');
+  const pidStr = sep === -1 ? rest : rest.slice(0, sep);
+  if (!/^\d+$/.test(pidStr)) return false;
+  const pid = Number(pidStr);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
+  }
+}
+
 export class SqliteSmartMoneyStore implements SmartMoneyStore {
   readonly path: string;
   private readonly busyTimeoutMs: number;
@@ -338,11 +360,39 @@ export class SqliteSmartMoneyStore implements SmartMoneyStore {
   }
 
   listSignals(tenantId: string, filters: SignalFilters): Page<SmartMoneySignal> {
+    if (filters.asOfMs !== undefined) {
+      const historyRows = this.stmt(
+        'SELECT * FROM smart_money_signal_history WHERE tenant_id = ? AND available_at_ms <= ? ORDER BY source_event_id ASC, venue ASC, revision ASC',
+      ).all(tenantId, filters.asOfMs) as Row[];
+      const latest = new Map<string, Row>();
+      for (const row of historyRows) {
+        const key = `${String(row.source_event_id)}|${String(row.venue)}`;
+        const current = latest.get(key);
+        if (!current || Number(row.revision) > Number(current.revision)) latest.set(key, row);
+      }
+      const filtered: Array<{ signal: SmartMoneySignal; availableAtMs: number }> = [];
+      for (const row of latest.values()) {
+        const signal = this.signalFromRow(row);
+        if (filters.instrumentId && signal.instrumentId !== filters.instrumentId) continue;
+        if (filters.direction && signal.direction !== filters.direction) continue;
+        if (filters.minScore !== undefined && signal.confidence.score < filters.minScore) continue;
+        if (filters.actionableOnly && ((signal.direction !== 'long' && signal.direction !== 'short') || signal.confidence.score < 0.6)) continue;
+        filtered.push({ signal, availableAtMs: Number(row.available_at_ms) });
+      }
+      filtered.sort((a, b) => {
+        const byAvailable = b.availableAtMs - a.availableAtMs;
+        if (byAvailable !== 0) return byAvailable;
+        return a.signal.sourceEventId.localeCompare(b.signal.sourceEventId);
+      });
+      const slice = filtered.slice(filters.offset, filters.offset + filters.limit).map((item) => item.signal);
+      return { rows: slice, total: filtered.length };
+    }
     const where = ['tenant_id = ?'];
     const params: Array<string | number> = [tenantId];
     if (filters.instrumentId) { where.push('instrument_id = ?'); params.push(filters.instrumentId); }
     if (filters.direction) { where.push('direction = ?'); params.push(filters.direction); }
     if (filters.minScore !== undefined) { where.push('confidence_score >= ?'); params.push(filters.minScore); }
+    if (filters.actionableOnly) { where.push("direction IN ('long', 'short')"); where.push('confidence_score >= 0.6'); }
     const clause = where.join(' AND ');
     const totalRow = this.stmt(`SELECT COUNT(*) AS n FROM smart_money_signals WHERE ${clause}`).get(...params) as Row | undefined;
     const rows = this.stmt(
@@ -411,6 +461,21 @@ export class SqliteSmartMoneyStore implements SmartMoneyStore {
     if (filters.instrumentId) { where.push('instrument_id = ?'); params.push(filters.instrumentId); }
     if (filters.chain) { where.push('chain = ?'); params.push(filters.chain); }
     const clause = where.join(' AND ');
+    if (filters.asOfMs !== undefined) {
+      const rows = this.stmt(
+        `SELECT * FROM smart_money_wallets WHERE ${clause} ORDER BY last_seen_ms DESC`,
+      ).all(...params) as Row[];
+      const eligible = rows
+        .map((row) => parseJson(row.payload_json, SmartMoneyWalletSchema))
+        .filter((wallet) => {
+          const availableMs = Date.parse(wallet.availableAt);
+          return Number.isFinite(availableMs) && availableMs <= filters.asOfMs!;
+        });
+      return {
+        rows: eligible.slice(filters.offset, filters.offset + filters.limit),
+        total: eligible.length,
+      };
+    }
     const totalRow = this.stmt(`SELECT COUNT(*) AS n FROM smart_money_wallets WHERE ${clause}`).get(...params) as Row | undefined;
     const rows = this.stmt(
       `SELECT * FROM smart_money_wallets WHERE ${clause} ORDER BY last_seen_ms DESC LIMIT ? OFFSET ?`,
@@ -520,7 +585,7 @@ export class SqliteSmartMoneyStore implements SmartMoneyStore {
 
       const active = row.released_at_ms == null && Number(row.expires_at_ms) > nowMs;
       const sameOwner = String(row.owner_id) === ownerId;
-      if (active && !sameOwner) {
+      if (active && !sameOwner && !isDeadLocalOwner(String(row.owner_id))) {
         return {
           acquired: false,
           lease: this.leaseFromRow(row),

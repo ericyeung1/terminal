@@ -18,25 +18,29 @@
     min-height: 0;
   }
 
-  /* Watchlist: compact table rows only when not in TradingView card mode */
+  /* Watchlist: high-density table & compact rows on mobile */
   body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row {
-    height: 40px !important;
+    height: 26px !important;
+  }
+  body .watchlist[data-wl-density="compact"] #wl-rows .wl-row {
+    height: 24px !important;
   }
   body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-hdr {
-    height: 28px !important;
+    height: 20px !important;
   }
   body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row .wl-sym b {
-    font-size: 12.5px;
+    font-size: 12px;
   }
   body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row .wl-sym small {
-    font-size: 9.5px;
+    display: none !important;
   }
   body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-row .wl-sub-ext {
-    font-size: 9.5px;
+    font-size: 8.5px;
     margin-top: 0;
   }
   body .watchlist:not([data-wl-density="card"]) #wl-rows .wl-sec {
-    min-height: 28px;
+    height: 22px;
+    min-height: 22px;
   }
 }
 

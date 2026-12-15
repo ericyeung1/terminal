@@ -227,6 +227,7 @@
           </select>
         </label>
         <label>Min score <input id="sm-filter-min" name="minScore" type="number" min="0" max="1" step="0.05" placeholder="0"></label>
+        <label class="sm-check" title="Show only directional signals with >= 60% confidence (hides neutral balanced flow)"><input id="sm-filter-actionable" name="actionableOnly" type="checkbox" checked> Real signals only</label>
         <label class="sm-check"><input id="sm-filter-pinned" name="pinnedOnly" type="checkbox"> Pinned only</label>
         <button class="tb-btn" type="submit">Refresh</button>
         <button id="sm-pull-now" class="tb-btn" type="button" title="Pull fresh live data from all chains">Pull live</button>

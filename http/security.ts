@@ -43,6 +43,7 @@ export interface AuthEvaluationResult {
 }
 
 export const SESSION_COOKIE_NAME = 'wickline_session';
+export const SESSION_HEADER_NAME = 'x-wickline-session-token';
 const SESSION_TTL_SEC = 12 * 60 * 60; // 12 hours
 
 /** Parses a comma-separated list of http(s) origins into normalized origin strings. */
@@ -237,10 +238,10 @@ export function mintSession(
     `${SESSION_COOKIE_NAME}=${token}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
     `Max-Age=${ttlSec}`,
   ];
-  if (secure) parts.push('Secure');
+  if (secure) parts.push('Secure', 'Partitioned');
   return { sessionId, token, csrfToken, cookieHeader: parts.join('; ') };
 }
 
@@ -249,10 +250,10 @@ export function clearSessionCookieHeader({ secure = false }: { secure?: boolean 
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
     'Max-Age=0',
   ];
-  if (secure) parts.push('Secure');
+  if (secure) parts.push('Secure', 'Partitioned');
   return parts.join('; ');
 }
 
@@ -273,6 +274,34 @@ export function verifySessionToken(rawToken: string | undefined, secret: Buffer)
   const expectedSig = crypto.createHmac('sha256', secret).update(`${sessionId}.${expStr}`).digest('base64url');
   if (!timingSafeEqualStr(sig, expectedSig)) return { ok: false };
   return { ok: true, sessionId };
+}
+
+/**
+ * Verifies a browser session from either the HttpOnly `wickline_session` cookie
+ * or the signed `X-Wickline-Session-Token` request header (used when cross-site
+ * iframe cookie partitioning/blocking prevents third-party cookies from being sent).
+ */
+export function verifyRequestSession(
+  req: Pick<IncomingMessage, 'headers'>,
+  secret: Buffer,
+): { ok: boolean; sessionId?: string; rawToken?: string } {
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const fromCookie = verifySessionToken(cookieToken, secret);
+    if (fromCookie.ok && fromCookie.sessionId) {
+      return { ok: true, sessionId: fromCookie.sessionId, rawToken: cookieToken };
+    }
+  }
+  const rawHeader = req.headers[SESSION_HEADER_NAME];
+  const headerToken = (Array.isArray(rawHeader) ? rawHeader[0] : String(rawHeader || '')).trim();
+  if (headerToken) {
+    const fromHeader = verifySessionToken(headerToken, secret);
+    if (fromHeader.ok && fromHeader.sessionId) {
+      return { ok: true, sessionId: fromHeader.sessionId, rawToken: headerToken };
+    }
+  }
+  return { ok: false };
 }
 
 /** Checks Bearer token against configured TERMINAL_API_TOKEN (constant-time). */
@@ -356,9 +385,9 @@ export function evaluateRequestAuth(
     return { ok: false, status: 401, reason: 'Invalid API token.' };
   }
 
-  // 2. Browser UI session cookie: HttpOnly signed wickline_session
+  // 2. Browser UI session: HttpOnly signed wickline_session cookie or X-Wickline-Session-Token header
   const cookies = parseCookies(req.headers.cookie);
-  const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], sessionSecret);
+  const sess = verifyRequestSession(req, sessionSecret);
   if (sess.ok && sess.sessionId) {
     if (isMutation) {
       const providedCsrf = String(req.headers['x-csrf-token'] || '').trim();
@@ -432,8 +461,7 @@ export function authorizeScopedRequest(
     return { ok: true, authType: 'service', principal: 'service:bearer', scopes };
   }
 
-  const cookies = parseCookies(req.headers.cookie);
-  const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], options.sessionSecret);
+  const sess = verifyRequestSession(req, options.sessionSecret);
   if (sess.ok && sess.sessionId) {
     const scopes = [...(options.userScopes ?? [options.requiredScope])];
     if (!scopes.includes(options.requiredScope)) {

@@ -4,7 +4,7 @@
 // holds service keys and never persists operational state. Clicking a row targets the active
 // chart by canonical instrumentId.
 import { apiUrl } from './env.js';
-import { csrfHeaders, getCsrfToken } from './session.js';
+import { authHeaders, csrfHeaders } from './session.js';
 import { $, esc } from './util.js';
 import {
   buildSignalResearchLinks,
@@ -13,7 +13,6 @@ import {
   describeFreshness,
   isSafeInstrumentId,
   isWalletPinned,
-  mergeSmartMoneyEvents,
   resolveSavedView,
   resolveSignalChartTarget,
   signalToChartMarker,
@@ -47,12 +46,14 @@ export class SmartMoneyPanel {
    * @param {Object} opts
    * @param {(symbol: string) => void} opts.onPick
    * @param {(marker: Record<string, any>, signal: Record<string, any>) => void} [opts.onSignal]
+   * @param {(markers: Array<Record<string, any>>, opts: { replayClock: number }) => void} [opts.onReplaySync]
    * @param {() => string} [opts.getActiveSymbol]
    * @param {string | (() => string)} [opts.baseUrl]
    */
-  constructor({ onPick, onSignal, getActiveSymbol, baseUrl = '' } = {}) {
+  constructor({ onPick, onSignal, onReplaySync, getActiveSymbol, baseUrl = '' } = {}) {
     this.onPick = onPick;
     this.onSignal = onSignal || (() => {});
+    this.onReplaySync = onReplaySync || null;
     this.getActiveSymbol = getActiveSymbol || (() => '');
     this.baseUrl = typeof baseUrl === 'function' ? baseUrl : () => baseUrl;
 
@@ -69,8 +70,34 @@ export class SmartMoneyPanel {
     this.loading = false;
     this.requestSeq = 0;
     this.lastSource = null;
+    this.lastReplay = null;
     this.lastWarnings = [];
     this.lastPagination = { limit: PAGE_LIMIT, offset: 0, total: 0, hasMore: false };
+    this._replayClock = Math.floor(/** @type {any} */ (window).__wicklineReplayClock || 0);
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    this._replayDebounce = null;
+
+    this._updateReplayBadge(this._replayClock);
+    window.addEventListener('wickline-replay-change', (ev) => {
+      const clk = Math.floor(/** @type {CustomEvent} */ (ev).detail?.clock || 0);
+      if (clk === this._replayClock) return;
+      this._replayClock = clk;
+      this._updateReplayBadge(clk);
+      this.signals = [];
+      this.offset = 0;
+      clearInterval(this.timer);
+      this.timer = null;
+      if (!clk && this.isOpen) {
+        this.timer = setInterval(() => this.load({ quiet: true }), POLL_MS);
+      }
+      if (this.isOpen) {
+        if (this._replayDebounce) clearTimeout(this._replayDebounce);
+        this._replayDebounce = setTimeout(() => {
+          this._replayDebounce = null;
+          this.load({ quiet: true, force: true });
+        }, 180);
+      }
+    });
 
     this.el.querySelector('#sm-close')?.addEventListener('click', () => this.close());
     this.el.querySelector('#sm-pull-now')?.addEventListener('click', () => this.pullLiveNow());
@@ -84,10 +111,16 @@ export class SmartMoneyPanel {
         return;
       }
       this.offset = 0;
+      this.signals = [];
       if (this.savedViewEl && this.savedViewEl.value) this.savedViewEl.value = '';
-      this.load();
+      this.load({ force: true });
     });
-    this.el.addEventListener('submit', (e) => { e.preventDefault(); this.offset = 0; this.load(); });
+    this.el.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.offset = 0;
+      this.signals = [];
+      this.load({ force: true });
+    });
     this.el.addEventListener('click', (e) => this.onClick(e));
     this.el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -100,6 +133,34 @@ export class SmartMoneyPanel {
     });
   }
 
+  /** @param {number} clk */
+  _updateReplayBadge(clk) {
+    const hdr = this.el?.querySelector('.ed-bar, .panel-head, header') || this.el?.firstElementChild;
+    const pullBtn = /** @type {HTMLButtonElement | null} */ (this.el?.querySelector('#sm-pull-now'));
+    if (pullBtn) {
+      pullBtn.disabled = clk > 0;
+      pullBtn.title = clk > 0
+        ? 'Disabled during Bar Replay (point-in-time historical mode)'
+        : 'Pull live on-chain, Hyperliquid, and whale data right now';
+    }
+    if (!hdr) return;
+    let badge = this.el.querySelector('#sm-replay-badge');
+    if (!clk) {
+      badge?.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.id = 'sm-replay-badge';
+      badge.style.cssText = 'margin-left:8px;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(245,158,11,0.18);color:#f59e0b;border:1px solid rgba(245,158,11,0.45);white-space:nowrap;';
+      const spacer = hdr.querySelector('.spacer');
+      if (spacer) hdr.insertBefore(badge, spacer);
+      else hdr.appendChild(badge);
+    }
+    const d = new Date(clk * 1000);
+    badge.textContent = `REPLAY · ${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  }
+
   get isOpen() {
     return !this.el.hidden;
   }
@@ -107,10 +168,15 @@ export class SmartMoneyPanel {
   open() {
     this.el.hidden = false;
     document.body.classList.add('smart-money-open');
+    this._replayClock = Math.floor(/** @type {any} */ (window).__wicklineReplayClock || 0);
+    this._updateReplayBadge(this._replayClock);
     this.syncTabs();
     this.load();
     clearInterval(this.timer);
-    this.timer = setInterval(() => this.load({ quiet: true }), POLL_MS);
+    this.timer = null;
+    if (!this._replayClock) {
+      this.timer = setInterval(() => this.load({ quiet: true }), POLL_MS);
+    }
     window.dispatchEvent(new Event('resize'));
   }
 
@@ -119,6 +185,10 @@ export class SmartMoneyPanel {
     document.body.classList.remove('smart-money-open');
     clearInterval(this.timer);
     this.timer = null;
+    if (this._replayDebounce) {
+      clearTimeout(this._replayDebounce);
+      this._replayDebounce = null;
+    }
     window.dispatchEvent(new Event('resize'));
   }
 
@@ -195,6 +265,7 @@ export class SmartMoneyPanel {
     const minScore = String($('#sm-filter-min')?.value || '').trim();
     const chain = String($('#sm-filter-chain')?.value || '').trim();
     const pinnedOnly = Boolean($('#sm-filter-pinned')?.checked);
+    const actionableOnly = Boolean($('#sm-filter-actionable')?.checked);
     const savedViewId = String(this.savedViewEl?.value || '').trim();
     const params = new URLSearchParams({ limit: String(PAGE_LIMIT), offset: String(this.offset) });
     if (instrumentId) params.set('instrumentId', instrumentId);
@@ -204,14 +275,18 @@ export class SmartMoneyPanel {
     if (minScore) params.set('minScore', minScore);
     if (chain && this.view === 'wallets') params.set('chain', chain);
     if (pinnedOnly) params.set('pinnedOnly', '1');
+    if (actionableOnly && direction !== 'neutral') params.set('actionableOnly', '1');
     if (savedViewId) params.set('savedViewId', savedViewId);
+    if (this._replayClock > 0) {
+      params.set('asOf', String(this._replayClock));
+      const activeSym = String(this.getActiveSymbol?.() || '').trim();
+      if (activeSym) params.set('chartSymbol', activeSym);
+    }
     return params;
   }
 
   renderStatus() {
     const src = this.lastSource;
-    const fresh = describeFreshness(src);
-    const reason = src?.reason ? esc(src.reason) : '';
     const pinnedCount = this.preferences.pinnedWallets.length;
     const alertInfo = this.preferences.alertPreferences
       ? `Alerts: ${this.preferences.alertPreferences.enabled ? 'on' : 'off'}`
@@ -220,6 +295,15 @@ export class SmartMoneyPanel {
       pinnedCount ? `${pinnedCount} pinned` : '',
       alertInfo,
     ].filter(Boolean).join(' · ');
+    if (this._replayClock > 0) {
+      const replayWhen = new Date(this._replayClock * 1000).toLocaleString();
+      const label = `${esc(src?.label || 'Smart Money')} · Bar Replay · as of ${esc(replayWhen)}`;
+      this.statusEl.className = 'sm-status ok';
+      this.statusEl.innerHTML = `<b>${label}</b><i>Point-in-time (no lookahead)</i>${prefSummary ? `<i>${esc(prefSummary)}</i>` : ''}`;
+      return;
+    }
+    const fresh = describeFreshness(src);
+    const reason = src?.reason ? esc(src.reason) : '';
     const warnings = Array.isArray(this.lastWarnings) ? this.lastWarnings.map((w) => `<span>${esc(w)}</span>`).join('') : '';
     const label = src ? `${esc(src.label || 'Smart Money')} · ${fresh.label} · ${fresh.ageText}` : 'Not loaded';
     this.statusEl.className = `sm-status ${fresh.tone}`;
@@ -245,31 +329,44 @@ export class SmartMoneyPanel {
     `;
   }
 
-  async load({ quiet = false } = {}) {
-    if (this.loading && quiet) return;
+  async load({ quiet = false, force = false } = {}) {
+    if (this.loading && quiet && !force) return;
     const seq = ++this.requestSeq;
+    const replayClock = this._replayClock;
     this.loading = true;
     if (!quiet) this.body.innerHTML = '<div class="st-empty">Loading Smart Money…</div>';
     try {
-      await getCsrfToken();
+      let headers = await authHeaders();
       const params = this.filters();
       const view = this.view;
       const url = apiUrl(`api/modules/smart-money/${view}?${params.toString()}`);
-      const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      let r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers });
+      if (r.status === 401) {
+        headers = await authHeaders({}, { force: true });
+        r = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers });
+      }
       const data = await r.json().catch(() => null);
       if (seq !== this.requestSeq) return;
       if (!r.ok) throw new Error(data?.error || `HTTP ${r.status}`);
       this.lastSource = data?.source || null;
+      this.lastReplay = data?.replay || (replayClock > 0 ? { active: true, asOfMs: replayClock * 1000 } : null);
       this.lastWarnings = data?.warnings || [];
       this.lastPagination = data?.pagination || { limit: PAGE_LIMIT, offset: this.offset, total: 0, hasMore: false };
       if (data?.preferences) this.syncPreferences(data.preferences);
       if (view === 'signals') {
-        this.signals = this.offset === 0 ? mergeSmartMoneyEvents(this.signals, data.signals || []) : (data.signals || []);
+        this.signals = Array.isArray(data.signals) ? data.signals : [];
+        if (this.onReplaySync && replayClock > 0) {
+          const markers = this.signals
+            .map((s) => signalToChartMarker(s))
+            .filter(/** @returns {m is Record<string, any>} */ (m) => Boolean(m));
+          this.onReplaySync(markers, { replayClock });
+        }
       }
       this.render(data);
     } catch (e) {
       if (seq !== this.requestSeq) return;
       this.lastSource = null;
+      this.lastReplay = null;
       this.lastPagination = { limit: PAGE_LIMIT, offset: 0, total: 0, hasMore: false };
       this.statusEl.className = 'sm-status warn';
       this.statusEl.innerHTML = '<b>Smart Money unavailable</b><i>Charts and market feeds are unaffected.</i>';
@@ -291,6 +388,11 @@ export class SmartMoneyPanel {
   }
 
   empty(label) {
+    if (this._replayClock > 0) {
+      const at = new Date(this._replayClock * 1000).toLocaleString();
+      this.body.innerHTML = `<div class="st-empty"><b>No ${esc(label)} at replay time</b><span>No ${esc(label)} were recorded on or before ${esc(at)}. Step Bar Replay forward to when Smart Money data was captured.</span></div>`;
+      return;
+    }
     this.body.innerHTML = `<div class="st-empty"><b>No ${esc(label)} returned</b><span>The source reported no matching rows for these filters.</span></div>`;
   }
 
@@ -390,12 +492,34 @@ export class SmartMoneyPanel {
   }
 
   async pullLiveNow() {
+    if (this._replayClock > 0) {
+      this.signals = [];
+      await this.load({ force: true });
+      return;
+    }
+    const btn = /** @type {HTMLButtonElement | null} */ (this.el?.querySelector('#sm-pull-now'));
+    const prevText = btn?.textContent || 'Pull live';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Pulling…';
+    }
     try {
-      const headers = await csrfHeaders();
-      await fetch(apiUrl('api/modules/smart-money/refresh'), { method: 'POST', credentials: 'same-origin', headers });
-      await this.load();
+      let headers = await csrfHeaders();
+      let r = await fetch(apiUrl('api/modules/smart-money/refresh'), { method: 'POST', credentials: 'same-origin', headers });
+      if (r.status === 401 || r.status === 403) {
+        headers = await csrfHeaders({}, { force: true });
+        r = await fetch(apiUrl('api/modules/smart-money/refresh'), { method: 'POST', credentials: 'same-origin', headers });
+      }
+      this.offset = 0;
+      this.signals = [];
+      await this.load({ force: true });
     } catch {
-      await this.load();
+      await this.load({ force: true });
+    } finally {
+      if (btn) {
+        btn.disabled = this._replayClock > 0;
+        btn.textContent = prevText;
+      }
     }
   }
 

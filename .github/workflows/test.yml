@@ -23,3 +23,5 @@ jobs:
       - run: npm test
       - name: Ensure converted TypeScript folders do not add new raw .mjs modules
         run: node scripts/check-ts-migration.mjs
+      - name: Verify docs/openapi.json matches live server routes
+        run: node --test test/t07-openapi-drift.test.ts

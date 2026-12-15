@@ -11,6 +11,7 @@ import { startServer, registerModule, moduleRegistry } from '../server.mjs';
 import {
   evaluateRequestAuth,
   getClientIp,
+  mintSession,
   validateStartupConfig,
   parseTrustedProxies,
 } from '../http/security.ts';
@@ -452,6 +453,8 @@ test('T01 logger redacts secrets, cookies, Authorization headers, and embedded B
     authorization: 'Bearer top-secret-token-123',
     cookie: 'wickline_session=abc.def',
     'set-cookie': 'wickline_session=xyz; HttpOnly',
+    'x-wickline-session-token': 'sess-header-secret-777',
+    sessionToken: 'sess-body-secret-888',
     apiKey: 'sk-live-123456',
     nested: {
       message: 'Upstream failed with Authorization: Bearer leaked-token-999 and ?token=abc123',
@@ -461,7 +464,83 @@ test('T01 logger redacts secrets, cookies, Authorization headers, and embedded B
   assert.ok(!serialized.includes('top-secret-token-123'));
   assert.ok(!serialized.includes('abc.def'));
   assert.ok(!serialized.includes('wickline_session=xyz'));
+  assert.ok(!serialized.includes('sess-header-secret-777'));
+  assert.ok(!serialized.includes('sess-body-secret-888'));
   assert.ok(!serialized.includes('sk-live-123456'));
   assert.ok(!serialized.includes('leaked-token-999'));
   assert.ok(!serialized.includes('token=abc123'));
+});
+
+test('T01 iframe-safe signed session header authenticates without cookies while enforcing CSRF, origin, and HTTPS cookie flags', async () => {
+  const secret = Buffer.from('0123456789abcdef0123456789abcdef');
+  const httpsSession = mintSession(secret, { secure: true });
+  assert.match(httpsSession.cookieHeader, /SameSite=None/i);
+  assert.match(httpsSession.cookieHeader, /;\s*Secure\b/i);
+  assert.match(httpsSession.cookieHeader, /;\s*Partitioned\b/i);
+
+  const httpSession = mintSession(secret, { secure: false });
+  assert.match(httpSession.cookieHeader, /SameSite=Lax/i);
+  assert.doesNotMatch(httpSession.cookieHeader, /;\s*Secure\b/i);
+
+  const created = await fetch(`${base}/api/session`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${API_TOKEN}`,
+      Origin: base,
+      'X-Forwarded-Proto': 'https',
+    },
+  });
+  assert.equal(created.status, 200);
+  const setCookie = created.headers.get('set-cookie') || '';
+  assert.match(setCookie, /SameSite=None/i);
+  assert.match(setCookie, /;\s*Secure\b/i);
+  assert.match(setCookie, /;\s*Partitioned\b/i);
+
+  const sessionBody = (await created.json()) as { sessionToken?: string; csrfToken?: string };
+  assert.ok(sessionBody.sessionToken, 'POST /api/session must return ephemeral signed sessionToken');
+  assert.ok(sessionBody.csrfToken, 'POST /api/session must return csrfToken');
+
+  // Private read works with X-Wickline-Session-Token and zero cookies
+  const readOk = await fetch(`${base}/api/modules/t01-mod/items`, {
+    headers: { 'X-Wickline-Session-Token': sessionBody.sessionToken! },
+  });
+  assert.equal(readOk.status, 200);
+
+  // Tampered session token is rejected with 401
+  const readBad = await fetch(`${base}/api/modules/t01-mod/items`, {
+    headers: { 'X-Wickline-Session-Token': `${sessionBody.sessionToken}tampered` },
+  });
+  assert.equal(readBad.status, 401);
+
+  // Mutation without X-CSRF-Token is rejected with 403 even with valid session token
+  const mutateNoCsrf = await fetch(`${base}/api/modules/t01-mod/items`, {
+    method: 'PATCH',
+    headers: {
+      Origin: base,
+      'X-Wickline-Session-Token': sessionBody.sessionToken!,
+    },
+  });
+  assert.equal(mutateNoCsrf.status, 403);
+
+  // Mutation with valid session token + X-CSRF-Token succeeds
+  const mutateOk = await fetch(`${base}/api/modules/t01-mod/items`, {
+    method: 'PATCH',
+    headers: {
+      Origin: base,
+      'X-Wickline-Session-Token': sessionBody.sessionToken!,
+      'X-CSRF-Token': sessionBody.csrfToken!,
+    },
+  });
+  assert.equal(mutateOk.status, 200);
+
+  // Foreign origin mutation is still rejected with 403
+  const mutateForeign = await fetch(`${base}/api/modules/t01-mod/items`, {
+    method: 'PATCH',
+    headers: {
+      Origin: 'https://evil.example',
+      'X-Wickline-Session-Token': sessionBody.sessionToken!,
+      'X-CSRF-Token': sessionBody.csrfToken!,
+    },
+  });
+  assert.equal(mutateForeign.status, 403);
 });

@@ -59,7 +59,8 @@ export function createReplayScreener({
     let top, money = {};
     if (market === 'us') {
       const { rows: all } = await loadUniverse('us-stocks');
-      top = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, REPLAY_SCREENER_SIZE);
+      const ranked = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m);
+      top = (ranked.length ? ranked : all).slice(0, REPLAY_SCREENER_SIZE);
     } else {
       const list = await marketStocks(market, { getYahooSession, getUsCountries });
       top = list.rows.slice(0, REPLAY_SCREENER_SIZE);

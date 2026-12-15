@@ -46,6 +46,7 @@ import {
   clearSessionCookieHeader,
   deriveCsrfToken,
   verifySessionToken,
+  verifyRequestSession,
   verifyBearerToken,
   timingSafeEqualStr,
   evaluateRequestAuth,
@@ -93,7 +94,7 @@ const { yahooSearch } = createYahooSearch({ yahooGet, metalFutures });
 // ---------------------------------------------------------------------------
 
 import { createUniverse } from './services/universe.mjs';
-const { loadUniverse, universe } = createUniverse({ fetchUsList, gzipSync });
+const { loadUniverse, universe } = createUniverse({ fetchUsList, gzipSync, dataDir: path.join(PUBLIC_DIR, 'data'), logger });
 
 // ---------------------------------------------------------------------------
 // Stock screener (lib/screener.mjs): Yahoo quote data for the largest US stocks (or another
@@ -282,6 +283,8 @@ const getSessionSecret = () => {
 const isSecureCookieMode = (req) => {
   if (process.env.TERMINAL_SECURE_INGRESS === '1' || process.env.TERMINAL_SECURE_INGRESS === 'true') return true;
   if (String(process.env.PUBLIC_ORIGIN || '').trim().toLowerCase().startsWith('https://')) return true;
+  const fwdProto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (fwdProto === 'https') return true;
   return Boolean(req?.socket?.encrypted);
 };
 
@@ -377,7 +380,7 @@ function terminalPrincipal(req) {
     if (eco.ok) return getOwnerSub(process.env);
   }
   if (ssoMode !== 'required') {
-    const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], getSessionSecret());
+    const sess = verifyRequestSession(req, getSessionSecret());
     if (sess.ok && sess.sessionId) {
       return getOwnerSub(process.env);
     }
@@ -408,7 +411,11 @@ const parseExportScopes = () => {
   }
   return [...combined];
 };
-const liveSmartMoneyEnabled = /^(1|true|yes)$/i.test(String(process.env.SMART_MONEY_LIVE_PROVIDER || '').trim());
+const rawLiveSmartMoney = process.env.SMART_MONEY_LIVE_PROVIDER;
+const isNodeTestRunner = Boolean(process.env.NODE_TEST_CONTEXT) || process.execArgv.includes('--test');
+const liveSmartMoneyEnabled = rawLiveSmartMoney === undefined
+  ? !isNodeTestRunner
+  : !/^(0|false|no|off)$/i.test(String(rawLiveSmartMoney).trim());
 let smartMoneyStoreRef = null;
 const smartMoneyProvider = liveSmartMoneyEnabled
   ? new MultiChainLiveSignalProvider({
@@ -422,6 +429,9 @@ const smartMoneyModule = createSmartMoneyModule({
     ...process.env,
     ...(liveSmartMoneyEnabled && !process.env.SMART_MONEY_COLLECTOR_INTERVAL_MS
       ? { SMART_MONEY_COLLECTOR_INTERVAL_MS: '60000' }
+      : {}),
+    ...(liveSmartMoneyEnabled && !process.env.SMART_MONEY_LEASE_TTL_MS
+      ? { SMART_MONEY_LEASE_TTL_MS: '180000' }
       : {}),
   },
   logger,
@@ -453,13 +463,14 @@ async function handleSession(_url, req, res) {
       return sendPrivateJson(res, 200, { authenticated: true, authType: 'bearer', profile });
     }
     const cookies = parseCookies(req.headers.cookie);
-    const sess = verifySessionToken(cookies[SESSION_COOKIE_NAME], secret);
+    const sess = verifyRequestSession(req, secret);
     if (sess.ok && sess.sessionId) {
       return sendPrivateJson(res, 200, {
         authenticated: true,
         authType: 'session',
         profile,
         csrfToken: deriveCsrfToken(sess.sessionId, secret),
+        sessionToken: sess.rawToken,
       });
     }
     if (getEcoSsoMode(process.env) !== 'off' && cookies.eco_session) {
@@ -508,6 +519,7 @@ async function handleSession(_url, req, res) {
       authType: 'session',
       profile,
       csrfToken: created.csrfToken,
+      sessionToken: created.token,
     });
   }
 
@@ -707,7 +719,7 @@ async function routeRequest(req, res) {
       if (method === 'OPTIONS') {
         res.writeHead(204, {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Wickline, X-CSRF-Token',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Wickline, X-CSRF-Token, X-Wickline-Session-Token',
           'Access-Control-Max-Age': '600',
         });
         return res.end();
@@ -728,7 +740,7 @@ async function routeRequest(req, res) {
       const headers = {
         Allow: allowList,
         'Access-Control-Allow-Methods': allowList,
-        'Access-Control-Allow-Headers': isEcoSummary ? 'Accept, X-Request-Id' : 'Content-Type, Authorization, X-Wickline, X-CSRF-Token',
+        'Access-Control-Allow-Headers': isEcoSummary ? 'Accept, X-Request-Id' : 'Content-Type, Authorization, X-Wickline, X-CSRF-Token, X-Wickline-Session-Token',
         'Access-Control-Max-Age': '600',
       };
       if (corsOrigin) {
@@ -841,13 +853,23 @@ export function startServer({ port = PORT, host = HOST, dataDir = null, smartMon
     server.once('error', reject);
     server.listen(port, host, async () => {
       let retryTimer = null;
+      let loggedLeaseWait = false;
       const tryStartSmartMoney = async () => {
         try {
           await smartMoneyModule.start({ dataDir });
           smartMoneyStoreRef = smartMoneyModule.store;
+          loggedLeaseWait = false;
         } catch (error) {
-          logger.error('smart money module failed to start', { error: error instanceof Error ? error.message : String(error) });
-          retryTimer = setTimeout(() => { void tryStartSmartMoney(); }, 2000);
+          const isLeaseBusy = error && typeof error === 'object' && error.code === 'collector_lease_unavailable';
+          if (isLeaseBusy) {
+            if (!loggedLeaseWait) {
+              loggedLeaseWait = true;
+              logger.warn('smart money collector waiting for active lease', { error: error.message });
+            }
+          } else {
+            logger.error('smart money module failed to start', { error: error instanceof Error ? error.message : String(error) });
+          }
+          retryTimer = setTimeout(() => { void tryStartSmartMoney(); }, isLeaseBusy ? 5000 : 2000);
           retryTimer.unref?.();
         }
       };

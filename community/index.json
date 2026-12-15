@@ -344,6 +344,27 @@
       "file": "scripts/25-bar-count.js",
       "size": 8209,
       "sha256": "9429f66e3704f40990305bf64db9ffd75d192912db1538bdf0dfdbc5790961f6"
+    },
+    {
+      "id": "wickline-smart-money-trend-squeeze",
+      "issue": null,
+      "name": "Smart Money Trend & Squeeze",
+      "description": "Backtested HTF trend (EMA50/200) + EMA20 reclaim/loss + RSI(14) long/short strategy with SL/TP and 72-bar time stop. Pair with the Smart Money panel or Bar Replay for funding/OI confluence.",
+      "kind": "strategy",
+      "tags": [
+        "smart-money",
+        "ema",
+        "rsi",
+        "squeeze",
+        "trend"
+      ],
+      "author": "Wickline",
+      "created": "2026-12-14T19:35:00Z",
+      "updated": "2026-12-14T19:35:00Z",
+      "likes": 0,
+      "file": "scripts/wickline-smart-money-trend-squeeze.js",
+      "size": 2315,
+      "sha256": "290fca6f1d46f05156a704486d2cb2e63a8a2540fe47e98a5f62bb757b7aaff7"
     }
   ]
 }

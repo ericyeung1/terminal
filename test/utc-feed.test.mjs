@@ -36,6 +36,79 @@ test('Yahoo daily axis remains midnight but UTC is the original source instant',
   assert.equal(out.bars[0].utcTime, stamp);
 });
 
+test('Yahoo latest 1d/1wk bar with null close recovers close from meta.regularMarketPrice', () => {
+  const fri = sec('2026-12-11T14:30:00Z');
+  const mon = sec('2026-12-14T14:30:00Z');
+  const monClose = sec('2026-12-14T21:00:00Z');
+  const json = {
+    chart: {
+      result: [{
+        meta: {
+          gmtoffset: -18000,
+          exchangeTimezoneName: ny,
+          instrumentType: 'EQUITY',
+          regularMarketPrice: 123.62,
+          regularMarketTime: monClose,
+          regularMarketDayHigh: 129.67,
+          regularMarketDayLow: 123.54,
+        },
+        timestamp: [fri, mon],
+        indicators: {
+          quote: [{
+            open: [125.35, 127.245],
+            high: [128.92, 129.67],
+            low: [123.88, 123.54],
+            close: [127.53, null],
+            volume: [272607300, 210064434],
+          }],
+        },
+      }],
+    },
+  };
+  const daily = normalizeChart(json, { spacing: 86400, interval: '1d', daily: true });
+  assert.equal(daily.bars.length, 2);
+  assert.equal(daily.bars[1].time, sec('2026-12-14T00:00:00Z'));
+  assert.equal(daily.bars[1].open, 127.245);
+  assert.equal(daily.bars[1].close, 123.62);
+  assert.equal(daily.bars[1].high, 129.67);
+  assert.equal(daily.bars[1].low, 123.54);
+
+  // Weekly candle with null close also recovers from meta.regularMarketPrice
+  const wkJson = structuredClone(json);
+  wkJson.chart.result[0].timestamp = [sec('2026-12-07T05:00:00Z'), sec('2026-12-14T05:00:00Z')];
+  const weekly = normalizeChart(wkJson, { spacing: 7 * 86400, interval: '1wk', daily: true });
+  assert.equal(weekly.bars.length, 2);
+  assert.equal(weekly.bars[1].close, 123.62);
+
+  // Extended-hours intraday bar with null close must NOT be overwritten by an older RTH regularMarketPrice
+  const postJson = {
+    chart: {
+      result: [{
+        meta: {
+          gmtoffset: -18000,
+          exchangeTimezoneName: ny,
+          instrumentType: 'EQUITY',
+          regularMarketPrice: 123.62,
+          regularMarketTime: monClose,
+        },
+        timestamp: [sec('2026-12-15T00:30:00Z'), sec('2026-12-15T00:45:00Z')],
+        indicators: {
+          quote: [{
+            open: [124.0, 124.29],
+            high: [124.3, 124.29],
+            low: [123.9, 123.78],
+            close: [124.2, null],
+            volume: [100, 50],
+          }],
+        },
+      }],
+    },
+  };
+  const intraday = normalizeChart(postJson, { spacing: 900, interval: '15m', daily: false, prepost: true });
+  assert.equal(intraday.bars.length, 1);
+  assert.equal(intraday.bars[0].close, 124.2);
+});
+
 test('aggregation retains old OHLCV/time and optional UTC denotes bucket start', () => {
   const time = sec('2026-07-01T09:31:00Z');
   const bars = [quote(time, { utcTime: time + 14400 }), quote(time + 60, { utcTime: time + 14460 })];
@@ -86,7 +159,7 @@ test('Yahoo live trades preserve provider UTC and leave exchange-axis time uncha
   let receive;
   const yahooLive = { subscribe: (ticker, callback) => { receive = callback; return () => {}; } };
   const src = feedSource.slice(feedSource.indexOf('class YahooFeed'), feedSource.indexOf('export function createFeed'));
-  const Yahoo = new Function('yahooLive', 'setTimeout', 'clearTimeout', 'REGULAR_SESSION', 'PRE_MARKET', 'AFTER_HOURS', '_isUsRthNow', `${src}; return YahooFeed;`)(yahooLive, () => 1, () => {}, 1, 2, 3, () => true);
+  const Yahoo = new Function('yahooLive', 'setTimeout', 'clearTimeout', 'REGULAR_SESSION', 'PRE_MARKET', 'AFTER_HOURS', 'isUsRthNow', `${src}; return YahooFeed;`)(yahooLive, () => 1, () => {}, 1, 2, 3, () => true);
   const feed = Object.create(Yahoo.prototype);
   Object.assign(feed, { ticker: 'TEST', tf: tfById('5m'), tzOffset: -18000, server: true, dayVolume: null });
   let tick;

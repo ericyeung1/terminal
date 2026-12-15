@@ -368,3 +368,23 @@ test('T05a exposes versioned package provenance, enforces pure domain/applicatio
   }
 });
 
+test('T05a reclaims stale lease from a dead local PID immediately with a newer fence token', () => {
+  const store = new SqliteSmartMoneyStore(':memory:');
+  store.open();
+  try {
+    const now = Date.now();
+    // PID 99999999 does not exist on this host (ESRCH), simulating an abruptly terminated dev server
+    const deadOwner = `${os.hostname()}:99999999:deadbeef`;
+    const first = store.acquireCollectorLease('smart-money-collector', deadOwner, now, 15000);
+    assert.equal(first.acquired, true);
+    assert.equal(first.lease?.fenceToken, 1);
+
+    const liveOwner = `${os.hostname()}:${process.pid}:live0001`;
+    const takeover = store.acquireCollectorLease('smart-money-collector', liveOwner, now + 1000, 15000);
+    assert.equal(takeover.acquired, true);
+    assert.equal(takeover.lease?.ownerId, liveOwner);
+    assert.equal(takeover.lease?.fenceToken, 2);
+  } finally {
+    store.close();
+  }
+});

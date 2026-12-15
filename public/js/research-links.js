@@ -110,6 +110,7 @@ export function sanitizeReturnTo(raw) {
  * @property {boolean} embed
  * @property {string | null} instrumentId
  * @property {string | null} symbol
+ * @property {string | null} view
  * @property {string | null} tf
  * @property {'obsidian' | 'classic' | null} style
  * @property {'dark' | 'light' | null} mode

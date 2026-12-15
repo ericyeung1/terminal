@@ -69,15 +69,68 @@ export function normalizeChart(json, tfCfg, { nowSec = Math.floor(Date.now() / 1
   const tz = m.exchangeTimezoneName || null;
 
   let bars = [];
+  const lastIdx = ts.length - 1;
+  const rmPrice = Number.isFinite(m.regularMarketPrice) ? m.regularMarketPrice : null;
+  const rmTime = Number.isFinite(m.regularMarketTime) ? m.regularMarketTime : null;
+  const barSpan = tfCfg.interval === '1mo' ? 32 * DAY
+    : tfCfg.interval === '1wk' ? 8 * DAY
+    : tfCfg.daily ? 2 * DAY
+    : Math.max(tfCfg.spacing || 60, 60);
   for (let i = 0; i < ts.length; i++) {
-    const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
-    if (o == null || h == null || l == null || c == null) continue;
+    let o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
     const utcSec = assertChartBarSeconds(ts[i]);
+    // Yahoo frequently returns close: null on today's 1d/1wk candle while meta.regularMarketPrice
+    // holds the live/closing price. Recover the bar instead of dropping the latest candle.
+    if (
+      i === lastIdx &&
+      c == null &&
+      rmPrice != null &&
+      (rmTime == null || (rmTime >= utcSec && rmTime < utcSec + barSpan))
+    ) {
+      c = rmPrice;
+      if (tfCfg.interval === '1d') {
+        if (o == null) o = bars.length ? bars[bars.length - 1].close : c;
+        if (h == null && Number.isFinite(m.regularMarketDayHigh)) h = m.regularMarketDayHigh;
+        if (l == null && Number.isFinite(m.regularMarketDayLow)) l = m.regularMarketDayLow;
+      }
+      if (o != null && h != null && l != null) {
+        h = Math.max(h, o, c);
+        l = Math.min(l, o, c);
+      }
+    }
+    if (o == null || h == null || l == null || c == null) continue;
     let t = utcSec + offsetAt(tz, utcSec, off);
     if (tfCfg.daily) t = Math.floor(t / DAY) * DAY;
     bars.push({ time: t, utcTime: utcSec, open: o, high: h, low: l, close: c, volume: q.volume?.[i] ?? 0 });
   }
   bars.sort((a, b) => a.time - b.time);
+
+  // If Yahoo omitted today's 1d bar completely while meta carries today's regular-session range, append it.
+  if (
+    tfCfg.daily &&
+    tfCfg.interval === '1d' &&
+    bars.length > 0 &&
+    rmPrice != null &&
+    rmTime != null &&
+    Number.isFinite(m.regularMarketDayHigh) &&
+    Number.isFinite(m.regularMarketDayLow)
+  ) {
+    const rmDay = Math.floor((rmTime + offsetAt(tz, rmTime, off)) / DAY) * DAY;
+    const prev = bars[bars.length - 1];
+    if (rmDay > prev.time) {
+      const o = prev.close;
+      const c = rmPrice;
+      bars.push({
+        time: rmDay,
+        utcTime: rmTime,
+        open: o,
+        high: Math.max(m.regularMarketDayHigh, o, c),
+        low: Math.min(m.regularMarketDayLow, o, c),
+        close: c,
+        volume: Number.isFinite(m.regularMarketVolume) ? m.regularMarketVolume : 0,
+      });
+    }
+  }
 
   // Merge points that are closer together than one bar (Yahoo appends a live/closing point).
   const merged = [];
@@ -184,7 +237,7 @@ export async function yahooChart(symbol, tf, live, prepost = false) {
     return normalizeChart(minute, { spacing: 60, aggregate: size > 60 ? size : 0 });
   };
   if (fromMinutes && /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/.test(symbol)) return minutes();
-  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, live ? 8000 : 60000);
+  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, live ? 8000 : 15000);
   const out = normalizeChart(json, { ...cfg, prepost: prepost && !cfg.daily });
   noteYahoo(symbol, cfg, prepost && !cfg.daily, out, live);
   if (fromMinutes && !out.bars.length && out.meta.type === 'OPTION') return { ...out, bars: (await minutes()).bars };

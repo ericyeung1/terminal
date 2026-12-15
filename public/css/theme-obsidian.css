@@ -33,10 +33,7 @@
 :root[data-preset="obsidian"][data-theme="dark"] .side-panel,
 :root[data-preset="obsidian"][data-theme="dark"] .toolbar { background: var(--ob-sidebar); }
 
-/* Minimal 56px header on wide screens */
-@media (min-width: 1024px) {
-  :root[data-preset="obsidian"] .topbar { min-height: 56px; }
-}
+/* Keep top bar aligned with the 40px grid row (--topbar-h) so buttons stay vertically centered without clipping */
 
 /* Flat, single-elevation cards: 1px border, 12px radius, no shadow */
 :root[data-preset="obsidian"] .modal-card,

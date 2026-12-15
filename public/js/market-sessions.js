@@ -10,8 +10,14 @@ const ET_FORMATTER = typeof Intl !== 'undefined'
     })
   : null;
 
+const ET_WD_FORMATTER = typeof Intl !== 'undefined'
+  ? new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' })
+  : null;
+
 // Cache UTC->ET offset (in minutes) per UTC hour bucket so drawing hundreds of bars is O(1).
 const _etOffsetByHour = new Map();
+let _lastSessionSec = -1;
+let _lastSessionVal = 'rth';
 
 /**
  * Returns minutes since midnight (0..1439) in America/New_York (DST-aware) for a Unix timestamp in seconds.
@@ -60,15 +66,24 @@ export function classifyUsMarketSession(unixSec) {
 }
 
 /**
- * Returns the current US market session ('pre' | 'rth' | 'post' | 'overnight') for a Date/ms timestamp.
+ * Returns the current US market session ('pre' | 'rth' | 'post' | 'overnight' | 'closed') for a Date/ms timestamp.
+ * Cached per exact second so hot tick loops are O(1) with zero lag across the 09:30:00 / 16:00:00 ET boundary.
  */
 export function currentUsMarketSession(nowMs = Date.now()) {
-  const d = new Date(nowMs);
-  const wd = typeof Intl !== 'undefined'
-    ? new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' }).format(d)
-    : '';
-  if (wd === 'Sat' || wd === 'Sun') return 'closed';
-  return classifyUsMarketSession(Math.floor(nowMs / 1000)) || 'rth';
+  const sec = Math.floor(nowMs / 1000);
+  if (sec === _lastSessionSec) return _lastSessionVal;
+  const wd = ET_WD_FORMATTER ? ET_WD_FORMATTER.format(new Date(sec * 1000)) : '';
+  const val = (wd === 'Sat' || wd === 'Sun') ? 'closed' : (classifyUsMarketSession(sec) || 'rth');
+  _lastSessionSec = sec;
+  _lastSessionVal = val;
+  return val;
+}
+
+/**
+ * Returns true strictly during US Regular Trading Hours (Mon–Fri, 09:30:00–15:59:59 ET).
+ */
+export function isUsRthNow(nowMs = Date.now()) {
+  return currentUsMarketSession(nowMs) === 'rth';
 }
 
 /**
@@ -171,6 +186,91 @@ export function computeSessionRuns(bars, i0, i1, tzOffset = 0) {
   if (runSess) runs.push({ session: runSess, startIdx: runStart, endIdx: end });
 
   return { runs, dividers, overnightGaps };
+}
+
+/** TradingView-aligned horizontal price-line colors for Pre / Post / Overnight quotes. */
+export const EXT_LINE_COLORS = Object.freeze({
+  pre: '#FF9800',
+  post: '#2962FF',
+  overnight: '#A855F7',
+});
+
+/**
+ * Resolves TradingView-aligned price line & right-axis label state for a chart.
+ * - During US RTH, and always for Crypto, Non-US/24h symbols, or Replay:
+ *   uses the series' native price line + last-value label (exact candle/HA close alignment).
+ * - Outside US RTH on US equities when an extended-hours quote exists:
+ *   hides the native price line/label and renders session-colored Pre/Post/Overnight line + bar-colored Close line.
+ * - Outside US RTH on US equities with no extended-hours quote (e.g., weekend/holiday):
+ *   falls back to the single native price line + last-value label to avoid duplicate axis badges.
+ */
+export function resolvePriceLineState({
+  isUsEquity,
+  isCrypto,
+  isReplay,
+  session,
+  barColor,
+  metaPrice,
+  ext,
+}) {
+  if (isReplay || isCrypto || !isUsEquity) {
+    return {
+      priceLineVisible: true,
+      priceLineColor: barColor,
+      lastValueVisible: true,
+      clearExt: !!isReplay,
+      extLine: null,
+      rthCloseLine: null,
+    };
+  }
+  if (session === 'rth') {
+    return {
+      priceLineVisible: true,
+      priceLineColor: barColor,
+      lastValueVisible: true,
+      clearExt: true,
+      extLine: null,
+      rthCloseLine: null,
+    };
+  }
+  const hasExt = !!(ext && Number.isFinite(ext.price));
+  if (!hasExt) {
+    return {
+      priceLineVisible: true,
+      priceLineColor: barColor,
+      lastValueVisible: true,
+      clearExt: false,
+      extLine: null,
+      rthCloseLine: null,
+    };
+  }
+  const key = ext.session === 0 ? 'pre'
+    : ext.session === 2 ? 'post'
+    : ext.session === 3 ? 'overnight'
+    : (session === 'pre' || session === 'post' || session === 'overnight' ? session : 'post');
+  const extColor = EXT_LINE_COLORS[key] || EXT_LINE_COLORS.post;
+  return {
+    priceLineVisible: false,
+    priceLineColor: barColor,
+    lastValueVisible: false,
+    clearExt: false,
+    extLine: {
+      price: ext.price,
+      color: extColor,
+      axisLabelColor: extColor,
+      axisLabelTextColor: '#FFFFFF',
+      key,
+    },
+    rthCloseLine: Number.isFinite(metaPrice)
+      ? {
+          price: metaPrice,
+          color: barColor,
+          axisLabelColor: barColor,
+          axisLabelTextColor: '#FFFFFF',
+          title: 'Close',
+        }
+      : null,
+  };
 }
 
 /** Display metadata for the TradingView-style chart title session badge. */

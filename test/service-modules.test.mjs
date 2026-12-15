@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { createUniverse } from '../services/universe.mjs';
 import { createUniverseRoutes } from '../services/universe-routes.mjs';
 import { createMarketDataRoutes } from '../services/market-data-routes.mjs';
 import { createScreenerHeatmapRoutes } from '../services/screener-heatmap-routes.mjs';
@@ -152,6 +155,24 @@ const sendJson = (res, status, body) => {
   const body = JSON.parse(res.chunks.join(''));
   assert.equal(body.services.length, 9);
   assert.ok(body.routes.includes('/api/yahoo/chart'));
+}
+
+{
+  let calls = 0;
+  const { loadUniverse } = createUniverse({
+    fetchUsList: async () => { calls++; throw new Error('Nasdaq HTTP 403'); },
+    gzipSync,
+    dataDir: path.resolve(import.meta.dirname, '..', 'public', 'data'),
+    logger: { warn() {} },
+  });
+  const first = await loadUniverse('us-stocks');
+  assert.equal(first.source, 'snapshot');
+  assert.ok(Array.isArray(first.rows) && first.rows.length > 1000);
+  assert.equal(first.rows[0].s, 'AAPL');
+  // Second call within TTL serves cache without hammering Nasdaq again
+  const second = await loadUniverse('us-stocks');
+  assert.equal(calls, 1);
+  assert.equal(second.rows.length, first.rows.length);
 }
 
 console.log('service-modules tests passed');

@@ -129,9 +129,10 @@ export function createSmartMoneyModule(options: SmartMoneyModuleOptions) {
   const provider = options.provider === undefined ? new NullSignalProvider() : options.provider;
   const ownerId = String(env.SMART_MONEY_COLLECTOR_ID || options.ownerId || `${os.hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`).slice(0, 120);
   const leaseName = 'smart-money-collector';
-  const leaseTtlMs = intEnv(env, 'SMART_MONEY_LEASE_TTL_MS', 15000, 3000, 300000);
   const intervalMs = intEnv(env, 'SMART_MONEY_COLLECTOR_INTERVAL_MS', 5000, 1000, 300000);
-  const staleAfterMs = intEnv(env, 'SMART_MONEY_STALE_MS', 120000, 5000, 86400000);
+  const defaultLeaseTtlMs = Math.min(600000, Math.max(15000, intervalMs * 2 + 15000));
+  const leaseTtlMs = intEnv(env, 'SMART_MONEY_LEASE_TTL_MS', defaultLeaseTtlMs, 3000, 600000);
+  const staleAfterMs = intEnv(env, 'SMART_MONEY_STALE_MS', Math.max(120000, intervalMs * 3), 5000, 86400000);
   const tenantId = String(env.SMART_MONEY_COLLECTOR_TENANT || 'default').trim().slice(0, 96) || 'default';
   const profile = String(env.TERMINAL_PROFILE || 'local').trim().toLowerCase();
   // Staging/production ownership gate: on remote/production profiles, the collector stays disabled
@@ -167,6 +168,10 @@ export function createSmartMoneyModule(options: SmartMoneyModuleOptions) {
       listFlowMetrics: (filters) => {
         const p = provider as MultiChainLiveSignalProvider | null;
         return typeof p?.getFlowMetrics === 'function' ? p.getFlowMetrics(filters) : { rows: [], total: 0 };
+      },
+      fetchReplaySnapshot: (asOfMs, opts) => {
+        const p = provider as MultiChainLiveSignalProvider | null;
+        return typeof p?.pullAt === 'function' ? p.pullAt(asOfMs, opts) : Promise.resolve(null);
       },
       getWarnings: () => {
         const p = provider as MultiChainLiveSignalProvider | null;

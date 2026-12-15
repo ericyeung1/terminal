@@ -16,9 +16,17 @@ export class RankingService {
     limit = 25,
     minScore = 0,
     lookbackMs = 7 * 24 * 60 * 60 * 1000,
-  }: { limit?: number; minScore?: number; lookbackMs?: number } = {}): SmartMoneyRankingEntry[] {
-    const nowMs = this.clock.nowMs();
-    const signals = this.store.listSignalsSince(tenantId, nowMs - lookbackMs, 1000);
-    return computeLiveRanking(signals, { nowMs, minScore, limit });
+    asOfMs,
+  }: { limit?: number; minScore?: number; lookbackMs?: number; asOfMs?: number } = {}): SmartMoneyRankingEntry[] {
+    const refMs = Number.isFinite(asOfMs) ? (asOfMs as number) : this.clock.nowMs();
+    const signals = Number.isFinite(asOfMs)
+      ? this.store.listSignalsForSnapshot(tenantId, {
+          decisionTimeMs: refMs,
+          fromMs: refMs - lookbackMs,
+          toMs: refMs,
+          limit: 1000,
+        })
+      : this.store.listSignalsSince(tenantId, refMs - lookbackMs, 1000);
+    return computeLiveRanking(signals, { nowMs: refMs, minScore, limit });
   }
 }

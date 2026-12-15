@@ -105,7 +105,8 @@ export function createScreener({
     let top, money = {};
     if (market === 'us') {
       const { rows: all } = await loadUniverse('us-stocks');
-      top = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, REPLAY_SCREENER_SIZE);
+      const ranked = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m);
+      top = (ranked.length ? ranked : all).slice(0, REPLAY_SCREENER_SIZE);
     } else {
       const list = await marketStocks(market, { getYahooSession, getUsCountries });
       top = list.rows.slice(0, REPLAY_SCREENER_SIZE);
@@ -176,10 +177,12 @@ export function createScreener({
   async function screener(market = 'us') {
     const hit = screenerCache.get(market);
     if (hit) return hit.body;
-    let top, money = {};
+    let top, money = {}, usedSnapshotOrder = false;
     if (market === 'us') {
       const { rows: all } = await loadUniverse('us-stocks');
-      top = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, SCREENER_SIZE);
+      const ranked = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m);
+      usedSnapshotOrder = !ranked.length;
+      top = (ranked.length ? ranked : all).slice(0, SCREENER_SIZE);
     } else {
       const list = await marketStocks(market, { getYahooSession, getUsCountries });
       top = list.rows;
@@ -194,6 +197,9 @@ export function createScreener({
       if (market !== 'us' && b.n) row.n = b.n;
       return row;
     });
+    if (usedSnapshotOrder) {
+      rows.sort((a, b) => (b.m || 0) - (a.m || 0));
+    }
     const info = insights(rows);
     for (const r of rows) { delete r.sma50; delete r.sma200; delete r.hi52; delete r.lo52; delete r.hi20; delete r.lo20; }
     const techTotal = Math.min(TECH_SIZE, symbols.length);

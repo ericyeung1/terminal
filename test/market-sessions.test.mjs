@@ -3,11 +3,16 @@ import assert from 'node:assert/strict';
 import {
   usEasternMinutesOfDay,
   classifyUsMarketSession,
+  currentUsMarketSession,
+  isUsRthNow,
   isUsSessionSymbol,
   sessionBandColors,
   computeSessionRuns,
   sessionBadgeMeta,
+  EXT_LINE_COLORS,
+  resolvePriceLineState,
 } from '../public/js/market-sessions.js';
+import { createYahooQuotes } from '../services/yahoo-quotes.mjs';
 
 test('usEasternMinutesOfDay converts UTC timestamps accurately across EST and EDT', () => {
   // Winter EST (UTC-5): 2026-01-15 14:30 UTC == 09:30 ET (570 mins)
@@ -97,4 +102,132 @@ test('sessionBandColors and sessionBadgeMeta return valid dark/light palettes an
   assert.equal(sessionBadgeMeta('post').short, 'Post');
   assert.equal(sessionBadgeMeta('pre').short, 'Pre');
   assert.equal(sessionBadgeMeta('rth').short, 'Open');
+});
+
+test('isUsRthNow and currentUsMarketSession switch on the exact second at 09:30:00 and 16:00:00 ET', () => {
+  // 2026-01-15 (Thursday, EST = UTC-5)
+  const preLastSec = Date.UTC(2026, 0, 15, 14, 29, 59); // 09:29:59 ET
+  const rthFirstSec = Date.UTC(2026, 0, 15, 14, 30, 0); // 09:30:00 ET
+  const rthLastSec = Date.UTC(2026, 0, 15, 20, 59, 59); // 15:59:59 ET
+  const postFirstSec = Date.UTC(2026, 0, 15, 21, 0, 0); // 16:00:00 ET
+  const saturday = Date.UTC(2026, 0, 17, 16, 0, 0);     // Sat 11:00 ET
+
+  assert.equal(currentUsMarketSession(preLastSec), 'pre');
+  assert.equal(isUsRthNow(preLastSec), false);
+  assert.equal(currentUsMarketSession(rthFirstSec), 'rth');
+  assert.equal(isUsRthNow(rthFirstSec), true);
+  assert.equal(currentUsMarketSession(rthLastSec), 'rth');
+  assert.equal(isUsRthNow(rthLastSec), true);
+  assert.equal(currentUsMarketSession(postFirstSec), 'post');
+  assert.equal(isUsRthNow(postFirstSec), false);
+  assert.equal(currentUsMarketSession(saturday), 'closed');
+  assert.equal(isUsRthNow(saturday), false);
+});
+
+test('resolvePriceLineState aligns US RTH, extended hours, closed, non-US, crypto, and replay with TradingView', () => {
+  const UP = '#089981';
+  const DOWN = '#F23645';
+
+  // 1. US equity during RTH: native LWC price line ON (pixel-locked to candle close), stale ext cleared, no manual lines
+  const rth = resolvePriceLineState({
+    isUsEquity: true, isCrypto: false, isReplay: false, session: 'rth',
+    barColor: UP, metaPrice: 500, ext: { price: 502, session: 0 },
+  });
+  assert.deepEqual(rth, {
+    priceLineVisible: true,
+    priceLineColor: UP,
+    lastValueVisible: true,
+    clearExt: true,
+    extLine: null,
+    rthCloseLine: null,
+  });
+
+  // 2. US equity in Pre-market with ext quote: native line/label OFF, orange Pre line + bar-colored Close line
+  const pre = resolvePriceLineState({
+    isUsEquity: true, isCrypto: false, isReplay: false, session: 'pre',
+    barColor: DOWN, metaPrice: 500, ext: { price: 503.5, session: 0 },
+  });
+  assert.equal(pre.priceLineVisible, false);
+  assert.equal(pre.lastValueVisible, false);
+  assert.equal(pre.clearExt, false);
+  assert.deepEqual(pre.extLine, {
+    price: 503.5, color: EXT_LINE_COLORS.pre, axisLabelColor: EXT_LINE_COLORS.pre, axisLabelTextColor: '#FFFFFF', key: 'pre',
+  });
+  assert.deepEqual(pre.rthCloseLine, {
+    price: 500, color: DOWN, axisLabelColor: DOWN, axisLabelTextColor: '#FFFFFF', title: 'Close',
+  });
+
+  // 3. US equity in Post-market and Overnight: blue Post / purple Overnight colors
+  const post = resolvePriceLineState({
+    isUsEquity: true, isCrypto: false, isReplay: false, session: 'post',
+    barColor: UP, metaPrice: 500, ext: { price: 498, session: 2 },
+  });
+  assert.equal(post.extLine.color, EXT_LINE_COLORS.post);
+  assert.equal(post.extLine.key, 'post');
+
+  const overnight = resolvePriceLineState({
+    isUsEquity: true, isCrypto: false, isReplay: false, session: 'overnight',
+    barColor: UP, metaPrice: 500, ext: { price: 501, session: 3 },
+  });
+  assert.equal(overnight.extLine.color, EXT_LINE_COLORS.overnight);
+  assert.equal(overnight.extLine.key, 'overnight');
+
+  // 4. US equity outside RTH with NO ext quote (e.g., weekend): single native line, no duplicate Close line
+  const weekend = resolvePriceLineState({
+    isUsEquity: true, isCrypto: false, isReplay: false, session: 'closed',
+    barColor: UP, metaPrice: 500, ext: null,
+  });
+  assert.equal(weekend.priceLineVisible, true);
+  assert.equal(weekend.lastValueVisible, true);
+  assert.equal(weekend.extLine, null);
+  assert.equal(weekend.rthCloseLine, null);
+
+  // 5. Non-US equity / FX / Futures / Crypto outside US RTH: always native price line
+  const hk = resolvePriceLineState({
+    isUsEquity: false, isCrypto: false, isReplay: false, session: 'post',
+    barColor: DOWN, metaPrice: 380, ext: { price: 382, session: 2 },
+  });
+  assert.equal(hk.priceLineVisible, true);
+  assert.equal(hk.lastValueVisible, true);
+  assert.equal(hk.extLine, null);
+  assert.equal(hk.rthCloseLine, null);
+
+  // 6. Replay: native price line ON, ext cleared
+  const replay = resolvePriceLineState({
+    isUsEquity: true, isCrypto: false, isReplay: true, session: 'post',
+    barColor: UP, metaPrice: 500, ext: { price: 505, session: 2 },
+  });
+  assert.equal(replay.priceLineVisible, true);
+  assert.equal(replay.clearExt, true);
+  assert.equal(replay.extLine, null);
+});
+
+test('yahooQuotes suppresses stale pre-market extPrice once currentTradingPeriod.regular has started', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Simulate 10 seconds after RTH open: last 5m bar is still from pre-market (nowSec - 300)
+  const { yahooQuotes } = createYahooQuotes({
+    yahooGet: async () => ({
+      chart: {
+        result: [{
+          meta: {
+            symbol: 'AAPL',
+            shortName: 'Apple Inc.',
+            regularMarketPrice: 200.5,
+            previousClose: 199.0,
+            currentTradingPeriod: {
+              regular: { start: nowSec - 10, end: nowSec + 23390 },
+            },
+          },
+          timestamp: [nowSec - 300],
+          indicators: { quote: [{ close: [201.25] }] },
+        }],
+      },
+    }),
+  });
+
+  const rows = await yahooQuotes(['AAPL']);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].price, 200.5);
+  assert.equal(rows[0].extPrice, null);
+  assert.equal(rows[0].extSession, null);
 });

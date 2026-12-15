@@ -26,11 +26,11 @@
 - **TradingView-Style `EXT` Toggle:**
   - Bottom-right `.ext-toggle` pill on non-crypto charts (and right-click menu item `Extended Hours (EXT)`) toggles `extendedHours.on` (persisted in `localStorage`).
   - Controls intraday extended-hours **candles** (`prepost=1` on Yahoo, `extended_time=1` plus a merged `extended_time=2` call for overnight on Moomoo, covering 04:00–20:00 ET).
-- **Price Lines (`applyExtLine()`):**
-  - **Dynamic `Close` / Live Price Line (`CANDLES.up` / `CANDLES.down`):** Shown on non-crypto charts at the live RTH price (during RTH) or regular-market close (`meta.price`, seeded from `/api/yahoo/quotes`) outside RTH. Automatically turns **green** (`CANDLES.up`) when the active bar is up (`close >= open`) and **red** (`CANDLES.down`) when the active bar is dropping (`close < open`), synced on both full renders and live ticks (including crypto `priceLineColor`).
-  - **Red dashed `Pre` / `Post` line (`#E5484D`):** Always shown outside RTH at `ext.price` along with the legend readout, even when `EXT` candles are toggled off.
+- **Price Lines (`applyExtLine()`, `resolvePriceLineState()`):**
+  - **During US RTH (and always for Crypto, Non-US/24h symbols, or Replay):** Uses Lightweight Charts' native `priceLineVisible: true` + `lastValueVisible: true` colored dynamically to `CANDLES.up` / `CANDLES.down` (matching the active bar / Heikin Ashi bar), so the horizontal price line, candle close, right-axis badge, and `Countdown` stay pixel-aligned with zero drift. Any stale pre-market quote is cleared immediately at 09:30:00 ET (exact-second session check + 1s session-transition watcher).
+  - **Outside US RTH (US equities with an extended-hours quote):** Hides the native price line/last-value label and draws exactly two TradingView-aligned dashed lines: a session-colored extended-hours line (`Pre` amber `#FF9800`, `Post` blue `#2962FF`, `Overnight` purple `#A855F7`) at `ext.price` and a bar-colored `Close` line at `meta.price`. When no extended-hours quote exists (e.g. weekends/holidays), falls back to the single native price line to avoid duplicate axis labels.
 - **Live Chart Streaming & Timezones:**
-  - `YahooFeed.subscribe()` ignores out-of-RTH `REGULAR_SESSION` (`t.m === 1`) heartbeats for US equities, keeps updating `setExtended()` on all non-RTH ticks (even while building intraday extended-hours candles), and subscribes Moomoo charts to their clean ticker on `yahooLive`.
+  - `YahooFeed.subscribe()` ignores out-of-RTH `REGULAR_SESSION` (`t.m === 1`) heartbeats for US equities using exact-second `isUsRthNow()`, keeps updating `setExtended()` on all non-RTH ticks (even while building intraday extended-hours candles), and subscribes Moomoo charts to their clean ticker on `yahooLive`.
   - `moomooChart()` in `server.mjs` shifts intraday bar timestamps to exchange local time (`America/New_York` for US, `Asia/Hong_Kong` for HK) and sets `meta.tzOffset` so Moomoo timestamps align with Yahoo and TradingView.
 
 ## Moomoo Overnight & Extended Sessions

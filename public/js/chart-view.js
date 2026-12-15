@@ -16,7 +16,7 @@ import * as LWC from '../vendor/lightweight-charts.mjs';
 window.__LWC = LWC;
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName, extendedHours } from './datafeed.js';
 import { apiUrl } from './env.js';
-import { computeSessionRuns, sessionBandColors, currentUsMarketSession, sessionBadgeMeta, isUsSessionSymbol } from './market-sessions.js';
+import { computeSessionRuns, sessionBandColors, currentUsMarketSession, isUsRthNow, sessionBadgeMeta, isUsSessionSymbol, resolvePriceLineState } from './market-sessions.js';
 import { logoSymbolFor, fallbackBadgeFor, fallbackNameFor } from './watchlist-icons.js';
 import { tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
@@ -43,19 +43,7 @@ import { startDownload, whenDownloaded, formatBytes } from './history.js';
 import { barStartUtc, barEndUtc, sliceForClock, findCrosshairIndex } from './multi-replay.js';
 
 const DAY = 86400;
-const FLUSH_MS = 100;
-const _NY_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
-let _rthCache = { t: 0, v: false };
-function _isUsRthCached() {
-  const now = Date.now();
-  if (now - _rthCache.t < 15000) return _rthCache.v;
-  const parts = _NY_FMT.formatToParts(new Date(now));
-  const get = (k) => parts.find((x) => x.type === k)?.value;
-  const mins = (Number(get('hour')) % 24) * 60 + Number(get('minute'));
-  const v = !['Sat', 'Sun'].includes(get('weekday')) && mins >= 570 && mins < 960;
-  _rthCache = { t: now, v };
-  return v;
-}        // live redraws at most ~10 times per second per chart
+const FLUSH_MS = 100;        // live redraws at most ~10 times per second per chart
 const SCRIPT_MIN_MS = 250;   // user scripts re-run at most ~4 times per second per chart
 const COMPARE_COLORS = ['#FF9800', '#E040FB', '#00BCD4', '#FFEB3B', '#4CAF50', '#F06292'];
 
@@ -75,6 +63,41 @@ export const THEMES = {
 
 let currentTheme = 'dark';
 const VIEWS = new Set();
+let _sessionWatchTimer = null;
+let _lastWatchedUsSession = null;
+
+function _syncSessionWatcher() {
+  if (VIEWS.size === 0) {
+    if (_sessionWatchTimer) { clearInterval(_sessionWatchTimer); _sessionWatchTimer = null; }
+    _lastWatchedUsSession = null;
+    return;
+  }
+  if (_sessionWatchTimer) return;
+  _lastWatchedUsSession = currentUsMarketSession();
+  _sessionWatchTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const sess = currentUsMarketSession();
+    if (sess === _lastWatchedUsSession) return;
+    _lastWatchedUsSession = sess;
+    for (const v of VIEWS) {
+      if (v.destroyed || !isUsSessionSymbol(v.state.symbol)) continue;
+      v.syncSessionBadge();
+      if (!v.replay) {
+        v.applyExtLine();
+        v.updateLegend(v.lastCrosshair);
+      }
+    }
+  }, 1000);
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    for (const v of VIEWS) {
+      if (!v.destroyed && v.dirtyFrom !== Infinity) v.flush();
+    }
+  });
+}
 
 /** Saved layouts, indicator templates and drawing templates (#43), shared with the app shell. */
 export const templates = createTemplates(store);
@@ -629,6 +652,7 @@ export class ChartView {
     this.sessionShading = new SessionShading(this);
 
     VIEWS.add(this);
+    _syncSessionWatcher();
     this.bindEvents();
     this._bindChartContextMenu();
     this.rebuildSeries();
@@ -1199,7 +1223,7 @@ export class ChartView {
   }
 
   createMainSeries() {
-    const common = { priceFormat: this.priceFormat(), autoscaleInfoProvider: this.autoscaleWithExt, priceLineVisible: this.isCrypto };
+    const common = { priceFormat: this.priceFormat(), autoscaleInfoProvider: this.autoscaleWithExt, priceLineVisible: true };
     const { up, down, wickUp, wickDown, line: lineColor } = CANDLES;
     const candle = { upColor: up, downColor: down, borderVisible: false, wickUpColor: wickUp, wickDownColor: wickDown };
     const line = { ...common, color: lineColor, lineWidth: 2 };
@@ -1232,6 +1256,7 @@ export class ChartView {
     this.main.attachPrimitive(this.countdown);
     c.panes()[0]?.setPreserveEmptyPane(true);
     this.applyScaleMode();
+    this._lastPriceLineVisible = null;
     this._lastPriceLineColor = null;
     this._lastValueHidden = null;
     this.applyAlertLines();
@@ -1947,6 +1972,10 @@ export class ChartView {
 
   setExtended(x) {
     if (x && this.replay) return;
+    if (x && isUsSessionSymbol(this.state.symbol) && isUsRthNow()) {
+      if (!this.ext) return;
+      x = null;
+    }
     if (!x && !this.ext) return;
     const label = !x ? '' : x.session === 0 ? 'Pre' : x.session === 2 ? 'Post' : 'Overnight';
     if (x && this.ext?.price === x.price && this.ext.label === label) return;
@@ -1957,43 +1986,67 @@ export class ChartView {
 
   applyExtLine() {
     if (!this.main) return;
-    const showExt = !!this.ext;
-    const opts = showExt && {
-      price: this.ext.price, color: '#E5484D', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
-      axisLabelVisible: true, title: t(`chart.ext.${this.ext.label.toLowerCase()}Short`),
+    const isUsEq = isUsSessionSymbol(this.state.symbol);
+    const session = isUsEq ? currentUsMarketSession() : 'rth';
+    const activeBar = (this.state.chartType === 'heikin' && this.ha?.length)
+      ? this.ha[this.ha.length - 1]
+      : this.lastBar;
+    const barColor = (!activeBar || activeBar.close >= activeBar.open) ? CANDLES.up : CANDLES.down;
+    const plan = resolvePriceLineState({
+      isUsEquity: isUsEq,
+      isCrypto: this.isCrypto,
+      isReplay: !!this.replay,
+      session,
+      barColor,
+      metaPrice: this.meta?.price,
+      ext: this.ext,
+    });
+    if (plan.clearExt && this.ext) this.ext = null;
+    const opts = plan.extLine && {
+      price: plan.extLine.price,
+      color: plan.extLine.color,
+      lineWidth: 1,
+      lineStyle: LWC.LineStyle.Dashed,
+      axisLabelVisible: true,
+      axisLabelColor: plan.extLine.axisLabelColor,
+      axisLabelTextColor: plan.extLine.axisLabelTextColor,
+      title: t(`chart.ext.${plan.extLine.key}Short`),
     };
     if (this.extLine && opts) this.extLine.applyOptions(opts);
     else {
       if (this.extLine) { try { this.main.removePriceLine(this.extLine); } catch { /* gone */ } this.extLine = null; }
       if (opts) this.extLine = this.main.createPriceLine(opts);
     }
-    const _inRth = _isUsRthCached();
-    if (!_inRth) this.rthLive = null;
-    const rthClose = (_inRth && Number.isFinite(this.rthLive)) ? this.rthLive
-      : (Number.isFinite(this.meta?.price) ? this.meta.price : null);
-    const lastBar = this.lastBar;
-    const barColor = (!lastBar || lastBar.close >= lastBar.open) ? CANDLES.up : CANDLES.down;
-    const closeOpts = (!this.isCrypto && !this.replay && rthClose != null) && {
-      price: rthClose, color: '#2962FF', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
-      axisLabelVisible: !_inRth, axisLabelColor: '#2962FF', axisLabelTextColor: '#FFFFFF',
-      title: _inRth ? '' : 'Close',
+    const closeOpts = plan.rthCloseLine && {
+      price: plan.rthCloseLine.price,
+      color: plan.rthCloseLine.color,
+      lineWidth: 1,
+      lineStyle: LWC.LineStyle.Dashed,
+      axisLabelVisible: true,
+      axisLabelColor: plan.rthCloseLine.axisLabelColor,
+      axisLabelTextColor: plan.rthCloseLine.axisLabelTextColor,
+      title: plan.rthCloseLine.title,
     };
     if (this.rthCloseLine && closeOpts) this.rthCloseLine.applyOptions(closeOpts);
     else {
       if (this.rthCloseLine) { try { this.main.removePriceLine(this.rthCloseLine); } catch { /* gone */ } this.rthCloseLine = null; }
       if (closeOpts) this.rthCloseLine = this.main.createPriceLine(closeOpts);
     }
-    if (this._lastPriceLineColor !== barColor) {
-      this._lastPriceLineColor = barColor;
-      this.main.applyOptions({ priceLineColor: barColor });
+    const seriesPatch = {};
+    if (this._lastPriceLineVisible !== plan.priceLineVisible) {
+      this._lastPriceLineVisible = plan.priceLineVisible;
+      seriesPatch.priceLineVisible = plan.priceLineVisible;
     }
-    // Outside RTH the chart shows exactly two price lines: the regular close and the
-    // extended-hours (pre / after / overnight) price. The series' own last-value label is hidden.
-    const hideLastValue = !this.isCrypto && !_inRth && showExt;
+    if (this._lastPriceLineColor !== plan.priceLineColor) {
+      this._lastPriceLineColor = plan.priceLineColor;
+      seriesPatch.priceLineColor = plan.priceLineColor;
+    }
+    const hideLastValue = !plan.lastValueVisible;
     if (this._lastValueHidden !== hideLastValue) {
       this._lastValueHidden = hideLastValue;
-      this.main.applyOptions({ lastValueVisible: !hideLastValue });
+      seriesPatch.lastValueVisible = plan.lastValueVisible;
     }
+    if (Object.keys(seriesPatch).length) this.main.applyOptions(seriesPatch);
   }
 
   /** Autoscale that also fits the extended-hours price, so its line can't sit off-screen. */
@@ -2035,6 +2088,7 @@ export class ChartView {
     this.destroyed = true;
     clearInterval(this.replay?.timer);
     VIEWS.delete(this);
+    _syncSessionWatcher();
     this.loadGen++;
     this.feed?.close();
     this.feed = null;
@@ -2219,7 +2273,7 @@ export class ChartView {
       }
       this.el.dataset.symbol = this.state.symbol || '';
       this.el.dataset.tf = this.state.tf || '';
-      this.setExtended(null); this.rthLive = null; // a new symbol starts without an extended-hours price
+      this.setExtended(null); // a new symbol starts without an extended-hours price
       if (!this.replay && isUsSessionSymbol(this.state.symbol)) {
         const cleanSym = String(this.state.symbol || '').split(':').pop().replace(/^US\./i, '');
         if (cleanSym && !/[=^]|-USD$/i.test(cleanSym)) {
@@ -2236,7 +2290,7 @@ export class ChartView {
                 this.meta.price = q.price;
                 this.applyExtLine();
               }
-              if (Number.isFinite(q.extPrice)) {
+              if (Number.isFinite(q.extPrice) && !isUsRthNow()) {
                 const sess = q.extSession || currentUsMarketSession();
                 const session = sess === 'pre' ? 0 : sess === 'overnight' ? 3 : 2;
                 this.setExtended({ price: q.extPrice, session, time: Math.floor(Date.now() / 1000) });
@@ -2254,21 +2308,11 @@ export class ChartView {
           if (this.feed !== f) return;
           this.lastUpdateAt = Date.now();
           this.applyTick(t);
-          if (this.replay || this.isCrypto) return;
-          const last = this.bars[this.bars.length - 1]?.close;
-          if (Number.isFinite(last)) this.rthLive = last;
         },
         status: (s) => { if (this.feed === f) this.setStatus(s); },
         extended: (x) => {
           if (this.feed !== f) return;
-          if (!x) {
-            const now = new Date();
-            const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(now);
-            const wd = parts.find((p) => p.type === 'weekday')?.value;
-            const mins = Number(parts.find((p) => p.type === 'hour')?.value) * 60 + Number(parts.find((p) => p.type === 'minute')?.value);
-            const inRth = wd !== 'Sat' && wd !== 'Sun' && mins >= 570 && mins < 960;
-            if (!inRth) return; // ignore out-of-RTH REGULAR_SESSION heartbeat clears
-          }
+          if (!x && isUsSessionSymbol(this.state.symbol) && !isUsRthNow()) return; // ignore out-of-RTH REGULAR_SESSION heartbeat clears
           this.setExtended(x);
         },
       });
@@ -2515,6 +2559,9 @@ export class ChartView {
       this.bars.push({ time: bucket, utcTime: instant + bucket - time, open: price, high: price, low: price, close: price, volume });
       this.markDirty(n);
     }
+    if (isUsSessionSymbol(this.state.symbol) && isUsRthNow()) {
+      this.meta.price = price;
+    }
     this.lastTickAt = Date.now();
   }
 
@@ -2611,6 +2658,7 @@ export class ChartView {
     if (!document.hidden) this.updateLegend(this.lastCrosshair);
     this.updateQuickTrade();
     this.applyExtLine();
+    if (this.externalMarkersBySource?.size) this.applyExternalMarkers();
     this.hooks.onUpdate?.(this);
   }
 
@@ -3233,10 +3281,16 @@ export class ChartView {
     }
     if (!this.externalMarkersApi) this.externalMarkersApi = LWC.createSeriesMarkers(this.main, []);
     const tz = this.meta?.tzOffset || 0;
+    const replayCutoff = this.replay ? this.replayClock() : 0;
     const resolved = [];
     const resolvedMeta = [];
     for (const m of all) {
       if (m.time == null) continue;
+      if (replayCutoff > 0) {
+        const availMs = typeof m.availableAt === 'string' ? Date.parse(m.availableAt) : NaN;
+        const effectiveSec = Number.isFinite(availMs) ? Math.floor(availMs / 1000) : Number(m.time);
+        if (Number.isFinite(effectiveSec) && effectiveSec > replayCutoff) continue;
+      }
       let time = m.time;
       if (this.bars?.length) {
         const idx = this.indexAtOrBefore(m.time + tz);

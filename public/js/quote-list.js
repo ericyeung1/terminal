@@ -935,7 +935,6 @@ export class QuoteList {
     }
     const tvVolEl = row.querySelector('.wl-tv-vol');
     const volText = _fmtWlVol(q.volume);
-    const hasVol = volText !== '—';
     const isUsEquity = isUsSessionSymbol(full);
     const curSess = isUsEquity ? currentUsMarketSession() : 'rth';
     const showNoExtTrades = !hasExt && isUsEquity && (curSess === 'post' || curSess === 'pre' || curSess === 'overnight');
@@ -945,7 +944,7 @@ export class QuoteList {
       if (hasExt) {
         const sessIcon = q.extSession === 'pre' ? ICON_SUN : ICON_MOON;
         const deltaCls = hasExtChg ? (q.extChange >= 0 ? 'up' : 'down') : '';
-        tvExtEl.innerHTML = `<span class="wl-tv-ext-p">${sessIcon}${esc(extFmt)}</span>${hasExtChg ? `<span class="wl-tv-ext-d ${deltaCls}">${extAbsFmt ? `${esc(extAbsFmt)} ` : ''}${esc(extChgFmt)}</span>` : ''}`;
+        tvExtEl.innerHTML = `<span class="wl-tv-ext-p">${sessIcon}${esc(extFmt)}</span>${hasExtChg ? `<span class="wl-tv-ext-d ${deltaCls}">${extAbsFmt ? `<span>${esc(extAbsFmt)}</span>` : ''}<span>${esc(extChgFmt)}</span></span>` : ''}`;
         tvExtEl.hidden = false;
         showExtRow = true;
       } else if (showNoExtTrades) {
@@ -968,7 +967,7 @@ export class QuoteList {
         tvVolEl.hidden = true;
       }
     }
-    row.classList.toggle('has-ext', showExtRow || hasVol);
+    row.classList.toggle('has-ext', showExtRow);
 
     const extEl = row.querySelector('.wl-ext');
     const extChgEl = row.querySelector('.wl-ext-chg');

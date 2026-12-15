@@ -18,6 +18,7 @@ import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart, mul
 import { EXCHANGE_SOURCES, isExchangeSource, ExchangeFeed, exchangeMarket, exchangeList, streamExchangeQuotes } from './crypto-exchanges.js';
 import { CryptocapFeed, streamCryptocapQuotes } from './cryptocap.js';
 import { formatMoomooTicker } from './search-normalize.js';
+import { isUsRthNow } from './market-sessions.js';
 
 // Any timeframe works (see timeframes.js); these are the ones the app has always had.
 export const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M'].map(tfById);
@@ -596,25 +597,6 @@ function usNames() {
 export const yahooLive = new YahooLive();
 
 
-const _NY_RTH_FMT = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
-});
-let _rthNowCache = { t: 0, v: true };
-function _isUsRthNow() {
-  const now = Date.now();
-  if (now - _rthNowCache.t < 15000) return _rthNowCache.v;
-  try {
-    const parts = _NY_RTH_FMT.formatToParts(new Date(now));
-    const get = (t) => parts.find((p) => p.type === t)?.value;
-    const wd = get('weekday');
-    if (wd === 'Sat' || wd === 'Sun') { _rthNowCache = { t: now, v: false }; return false; }
-    const mins = (Number(get('hour')) % 24) * 60 + Number(get('minute'));
-    const v = mins >= 570 && mins < 960;
-    _rthNowCache = { t: now, v };
-    return v;
-  } catch { return true; }
-}
-
 const PRE_MARKET = 0, REGULAR_SESSION = 1, AFTER_HOURS = 2, OVERNIGHT = 3; // Yahoo/Moomoo marketHours
 
 /** Extended hours: on intraday charts, pre-market, after-hours and overnight trades build candles too. */
@@ -736,7 +718,7 @@ class YahooFeed {
       quiet();
       const rawSym = cleanTicker || this.ticker;
       const isUsEq = !/[=^]|-USD$/i.test(rawSym);
-      if (isUsEq && t.m === REGULAR_SESSION && !_isUsRthNow()) return;
+      if (isUsEq && t.m === REGULAR_SESSION && !isUsRthNow()) return;
       const isExtTick = t.m !== REGULAR_SESSION;
       const candle = t.m === REGULAR_SESSION || (this.ext && (t.m === PRE_MARKET || t.m === AFTER_HOURS || t.m === OVERNIGHT));
       if (isExtTick) extended?.({ price: t.p, session: t.m, time: t.t });
@@ -1323,7 +1305,7 @@ export class QuoteStream {
         if (gen !== this.gen) return;
         const base = this.yahooBase.get(ticker) || {};
         const isUsEquity = !/[=^]|-USD$/i.test(ticker);
-        if (isUsEquity && !_isUsRthNow() && t.m === REGULAR_SESSION) {
+        if (isUsEquity && !isUsRthNow() && t.m === REGULAR_SESSION) {
           base.rthPrice = t.p;
           this.yahooBase.set(ticker, base);
           return;
@@ -1354,6 +1336,12 @@ export class QuoteStream {
         }
         base.lastTickAt = Date.now();
         base.rthPrice = t.p;
+        if (isUsEquity && isUsRthNow()) {
+          base.extPrice = null;
+          base.extChange = null;
+          base.extChangeAbs = null;
+          base.extSession = null;
+        }
         const change = base.prevClose ? ((t.p - base.prevClose) / base.prevClose) * 100
           : Number.isFinite(t.cp) ? t.cp : null;
         const changeAbs = Number.isFinite(base.prevClose) ? (t.p - base.prevClose) : null;

@@ -927,4 +927,84 @@ validation:
 }
 `,
   },
+  {
+    label: 'Smart Money Trend & Squeeze (YAML)',
+    code: `# Backtested HTF Trend + EMA20 Reclaim/Loss Strategy (pair with Smart Money panel confluence).
+# Smart Money filter checklist before executing live/replay signals:
+#   LONG:  Positive/neutral trend + Negative funding (< -5% APR) or rising OI + Top-Trader skew >= 1.25 (avoid > +30% crowded longs)
+#   SHORT: Downtrend regime + Crowded funding (> +20% APR) or short-squeeze exhaustion + Top-Trader skew <= 0.80
+name: Smart Money Trend & Squeeze (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.06
+  fillOn: open
+  maxBars: 72
+
+inputs:
+  triggerLen: { title: Trigger EMA, default: 20, min: 2 }
+  midLen: { title: Mid Trend EMA, default: 50, min: 5 }
+  regimeLen: { title: Regime EMA, default: 200, min: 20 }
+  rsiLen: { title: RSI length, default: 14, min: 2 }
+  volLen: { title: Volume SMA, default: 20, min: 2 }
+  volMult: { title: Min volume multiple (0=off), default: 0, min: 0, step: 0.05 }
+  stopLoss: { title: Stop loss %, default: 2.5, min: 0, step: 0.5 }
+  takeProfit: { title: Take profit %, default: 4.5, min: 0, step: 0.5 }
+
+indicators:
+  ema20:
+    fn: ema
+    source: close
+    length: $triggerLen
+  ema50:
+    fn: ema
+    source: close
+    length: $midLen
+  ema200:
+    fn: ema
+    source: close
+    length: $regimeLen
+  r:
+    fn: rsi
+    source: close
+    length: $rsiLen
+  volSma:
+    fn: sma
+    source: volume
+    length: $volLen
+
+plots:
+  - series: ema20
+    title: EMA 20
+    color: "#00BCD4"
+  - series: ema50
+    title: EMA 50
+    color: "#FF9800"
+  - series: ema200
+    title: EMA 200
+    color: "#AB47BC"
+    width: 2
+
+entries:
+  - id: Long
+    side: long
+    when: ema50 > ema200 and crossover(close, ema20) and r >= 45 and r <= 68 and (volMult <= 0 or volSma == 0 or volume >= volSma * volMult)
+  - id: Short
+    side: short
+    when: ema50 < ema200 and crossunder(close, ema20) and r >= 32 and r <= 55 and (volMult <= 0 or volSma == 0 or volume >= volSma * volMult)
+
+closes:
+  - id: Long
+    when: crossunder(ema20, ema50)
+  - id: Short
+    when: crossover(ema20, ema50)
+
+exits:
+  - stopLoss: $stopLoss
+    takeProfit: $takeProfit
+`,
+  },
 ].map((tpl) => ({ ...tpl, name: isStrategyCode(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));

@@ -23,6 +23,7 @@ import {
   buildWorkspacePath,
   buildStratLabUrl,
   chartSymbolToCanonicalInstrumentId,
+  resolveCanonicalInstrumentId,
 } from './research-links.js';
 import { epochSecondsToRfc3339 } from './time-adapter.js';
 import { ResearchWorkspace } from './research-view.js';
@@ -1659,6 +1660,12 @@ const screener = new Screener({
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
 // Smart Money: read-only StratLab panels; clicking a signal targets its instrumentId on the chart.
+const normSmartMoneyAsset = (sym) => String(sym || '')
+  .toUpperCase()
+  .replace(/^[A-Z0-9._-]+:/, '')
+  .replace(/^US\./, '')
+  .replace(/[-/]?(USDT|USD|USDC|PERP)$/, '');
+
 const smartMoney = new SmartMoneyPanel({
   onPick: (symbol) => activeView?.setSymbol(symbol),
   getActiveSymbol: () => activeView?.state.symbol,
@@ -1669,6 +1676,18 @@ const smartMoney = new SmartMoneyPanel({
     if (Number.isFinite(marker.time)) activeView.setReplayTimestamp(marker.time);
     activeSignalMarker = marker;
     renderResearchContextBar();
+  },
+  onReplaySync: (markers) => {
+    if (!activeView?.replay) return;
+    const activeSym = String(activeView.state?.symbol || '').toUpperCase();
+    const activeBase = normSmartMoneyAsset(activeSym);
+    const matching = markers.filter((m) => {
+      const sym = resolveCanonicalInstrumentId(m.instrumentId);
+      if (!sym) return false;
+      if (sym.toUpperCase() === activeSym) return true;
+      return Boolean(activeBase) && normSmartMoneyAsset(sym) === activeBase;
+    });
+    activeView.setExternalMarkers('smart-money', matching);
   },
 });
 $('#sm-btn').addEventListener('click', () => smartMoney.toggle());

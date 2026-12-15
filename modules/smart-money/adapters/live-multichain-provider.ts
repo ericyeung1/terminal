@@ -16,6 +16,7 @@ import {
 } from '../../../types/smart-money.ts';
 import type { Logger, ProviderPullRequest, ProviderPullResult, SignalProvider } from '../application/ports.ts';
 import { listEnricherStatuses, runConfiguredEnrichers, type SmartMoneyEnricherStatus } from './enrichers.ts';
+import { HistoricalExchangeReplayProvider, type HistoricalReplaySnapshot } from './historical-replay-provider.ts';
 
 export const SUPPORTED_WALLET_CHAINS = [
   'BTC',
@@ -280,8 +281,10 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly logger?: Logger | null;
   private readonly getCustomWallets: () => TrackedWalletSpec[];
+  private readonly replayProvider: HistoricalExchangeReplayProvider;
 
   private latestFlow: SmartMoneyFlowMetric[] = [];
+  private flowHistory: Array<{ capturedAtMs: number; rows: SmartMoneyFlowMetric[] }> = [];
   private latestWarnings: string[] = [];
   private activeSources: string[] = [];
 
@@ -300,16 +303,39 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
     this.fetchImpl = fetchImpl;
     this.logger = logger;
     this.getCustomWallets = getCustomWallets;
+    this.replayProvider = new HistoricalExchangeReplayProvider({ fetchImpl, logger });
+  }
+
+  pullAt(
+    asOfMs: number,
+    options: { instrumentId?: string; chartSymbol?: string } = {},
+  ): Promise<HistoricalReplaySnapshot> {
+    return this.replayProvider.pullAt(asOfMs, options);
   }
 
   getFlowMetrics(filters: {
     instrumentId?: string;
     metric?: string;
     window?: string;
+    asOfMs?: number;
     limit?: number;
     offset?: number;
   } = {}): { rows: SmartMoneyFlowMetric[]; total: number } {
     let rows = this.latestFlow;
+    if (filters.asOfMs !== undefined) {
+      let matched: SmartMoneyFlowMetric[] | null = null;
+      for (let i = this.flowHistory.length - 1; i >= 0; i -= 1) {
+        if (this.flowHistory[i].capturedAtMs <= filters.asOfMs) {
+          matched = this.flowHistory[i].rows;
+          break;
+        }
+      }
+      const sourceRows = matched ?? this.latestFlow;
+      rows = sourceRows.filter((r) => {
+        const ms = Date.parse(r.availableAt);
+        return Number.isFinite(ms) && ms <= filters.asOfMs!;
+      });
+    }
     if (filters.instrumentId) rows = rows.filter((r) => r.instrumentId === filters.instrumentId);
     if (filters.metric) rows = rows.filter((r) => r.metric === filters.metric);
     if (filters.window) rows = rows.filter((r) => r.window === filters.window);
@@ -405,10 +431,11 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
         const basisBps = oraclePx > 0 ? ((markPx - oraclePx) / oraclePx) * 10000 : 0;
         const fundingAprPct = funding * 24 * 365 * 100;
 
-        // Heuristic score: positive OI + moderate positive/negative squeeze funding
-        let score = 0.5;
-        let direction: 'long' | 'short' | 'neutral' = 'neutral';
-        let label = `${base} Perp Balanced Flow`;
+        // Only emit genuine directional signals (skip neutral "balanced flow" noise;
+        // raw OI and funding metrics are still published to the Derivatives & flow tab).
+        let score = 0;
+        let direction: 'long' | 'short' | null = null;
+        let label = '';
         if (fundingAprPct < -5 && change24hPct > -2) {
           direction = 'long';
           score = 0.78;
@@ -427,22 +454,24 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
           label = `${base} Distribution Pressure`;
         }
 
-        const sig = SmartMoneySignalSchema.safeParse({
-          schemaVersion: 1,
-          sourceEventId: `hl-perp-${base}-${Math.floor(nowMs / 60_000)}`,
-          instrumentId,
-          observedAt: nowIso,
-          availableAt: nowIso,
-          eventTime: nowIso,
-          algorithmVersion: 't05a-smart-money-v1',
-          rawSourceRef: `hyperliquid:perp:${rawName}`,
-          revision: 1,
-          confidence: { score: clamp01(score), semantics: 'inferred_positioning' },
-          direction,
-          label,
-          category: 'derivatives',
-        });
-        if (sig.success) signals.push(sig.data);
+        if (direction) {
+          const sig = SmartMoneySignalSchema.safeParse({
+            schemaVersion: 1,
+            sourceEventId: `hl-perp-${base}-${Math.floor(nowMs / 60_000)}`,
+            instrumentId,
+            observedAt: nowIso,
+            availableAt: nowIso,
+            eventTime: nowIso,
+            algorithmVersion: 't05a-smart-money-v1',
+            rawSourceRef: `hyperliquid:perp:${rawName}`,
+            revision: 1,
+            confidence: { score: clamp01(score), semantics: 'inferred_positioning' },
+            direction,
+            label,
+            category: 'derivatives',
+          });
+          if (sig.success) signals.push(sig.data);
+        }
 
         const oiMetric = SmartMoneyFlowMetricSchema.safeParse({
           sourceEventId: `hl-oi-${base}`,
@@ -502,6 +531,28 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
             confidence: { score: 0.78, semantics: 'inferred_positioning' },
           });
           if (m.success) flow.push(m.data);
+          if (ratio >= 1.45 || ratio <= 0.85) {
+            const isLong = ratio >= 1.45;
+            const s = SmartMoneySignalSchema.safeParse({
+              schemaVersion: 1,
+              sourceEventId: `okx-top-ls-sig-${ccy}-${Math.floor(nowMs / 300_000)}`,
+              instrumentId: `perp:binancef:${ccy}USDT`,
+              observedAt: nowIso,
+              availableAt: nowIso,
+              eventTime: nowIso,
+              algorithmVersion: 't05a-smart-money-v1',
+              rawSourceRef: `okx:top-trader-ls:${ccy}`,
+              revision: 1,
+              confidence: {
+                score: clamp01(isLong ? 0.64 + Math.min(0.24, (ratio - 1.4) * 0.2) : 0.64 + Math.min(0.24, (0.9 - ratio) * 0.4)),
+                semantics: 'inferred_positioning',
+              },
+              direction: isLong ? 'long' : 'short',
+              label: `${ccy} Top-Trader ${isLong ? 'Long' : 'Short'} Bias (${ratio.toFixed(2)}x)`,
+              category: 'derivatives',
+            });
+            if (s.success) signals.push(s.data);
+          }
         }),
       );
       if (okCount > 0) activeSources.push('okx');
@@ -595,10 +646,11 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
             const sym = String(p.baseToken?.symbol || '').toUpperCase().replace(/[^A-Z0-9._-]/g, '');
             const liq = Number(p.liquidity?.usd || 0);
             const vol = Number(p.volume?.h24 || 0);
-            if (!sym || liq < 25_000 || vol < 50_000) continue;
+            if (!sym || liq < 250_000 || vol < 500_000) continue;
             const buys = Number(p.txns?.h24?.buys || 0);
             const sells = Number(p.txns?.h24?.sells || 0);
             const buyRatio = buys + sells > 0 ? buys / (buys + sells) : 0.5;
+            if (buyRatio < 0.60 && buyRatio > 0.40) continue;
             const s = SmartMoneySignalSchema.safeParse({
               schemaVersion: 1,
               sourceEventId: `dex-${chainId}-${sym}-${Math.floor(nowMs / 300_000)}`,
@@ -609,8 +661,8 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
               algorithmVersion: 't05a-smart-money-v1',
               rawSourceRef: `dexscreener:${chainId}:${sym}`,
               revision: 1,
-              confidence: { score: clamp01(0.55 + Math.abs(buyRatio - 0.5)), semantics: 'heuristic_score' },
-              direction: buyRatio >= 0.56 ? 'long' : buyRatio <= 0.44 ? 'short' : 'neutral',
+              confidence: { score: clamp01(0.60 + Math.abs(buyRatio - 0.5)), semantics: 'heuristic_score' },
+              direction: buyRatio >= 0.60 ? 'long' : 'short',
               label: `${sym} (${chainId}) DEX ${Math.round(buyRatio * 100)}% buys`,
               category: 'liquidity',
             });
@@ -652,6 +704,10 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
     warnings.push(...enriched.warnings);
 
     this.latestFlow = flow;
+    if (flow.length > 0) {
+      this.flowHistory.push({ capturedAtMs: nowMs, rows: flow });
+      if (this.flowHistory.length > 240) this.flowHistory.shift();
+    }
     this.latestWarnings = warnings.slice(0, 8);
     this.activeSources = [...new Set(activeSources)];
 

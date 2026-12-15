@@ -43,9 +43,440 @@
         }
       }
     },
+    "/session": {
+      "get": {
+        "summary": "Inspect active authenticated session status and CSRF token",
+        "responses": {
+          "200": {
+            "description": "Session metadata"
+          }
+        }
+      },
+      "post": {
+        "summary": "Mint signed HttpOnly session cookie (same-origin local or Bearer exchange)",
+        "responses": {
+          "200": {
+            "description": "Session created"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden origin"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Clear session cookie",
+        "responses": {
+          "200": {
+            "description": "Session cleared"
+          }
+        }
+      }
+    },
+    "/debug/routes": {
+      "get": {
+        "summary": "Registered route inventory (gated by ENABLE_DEBUG_ROUTES=1 and auth)",
+        "responses": {
+          "200": {
+            "description": "Route table"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Disabled"
+          }
+        }
+      }
+    },
+    "/moomoo/oauth/callback": {
+      "get": {
+        "summary": "Legacy Moomoo OAuth redirect callback",
+        "responses": {
+          "200": {
+            "description": "OAuth callback handled"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/callback": {
+      "get": {
+        "summary": "Moomoo OAuth redirect callback",
+        "responses": {
+          "200": {
+            "description": "OAuth callback handled"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/login": {
+      "get": {
+        "summary": "Start Moomoo OAuth login flow",
+        "responses": {
+          "302": {
+            "description": "Redirect to Moomoo OAuth"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/status": {
+      "get": {
+        "summary": "Moomoo OAuth session status",
+        "responses": {
+          "200": {
+            "description": "OAuth status"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/test": {
+      "get": {
+        "summary": "Moomoo OAuth quote connectivity probe",
+        "responses": {
+          "200": {
+            "description": "Diagnostic result"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/search": {
+      "get": {
+        "summary": "Moomoo symbol search",
+        "responses": {
+          "200": {
+            "description": "Matching instruments"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/chart": {
+      "get": {
+        "summary": "Moomoo forward-adjusted OHLCV chart bars",
+        "responses": {
+          "200": {
+            "description": "Normalized Moomoo chart payload"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/older": {
+      "get": {
+        "summary": "Moomoo older OHLCV history page",
+        "responses": {
+          "200": {
+            "description": "Older bars"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/stream": {
+      "get": {
+        "summary": "Moomoo OAuth Server-Sent Events quote stream",
+        "responses": {
+          "200": {
+            "description": "text/event-stream"
+          }
+        }
+      }
+    },
+    "/moomoo-oauth/logout": {
+      "post": {
+        "summary": "Clear Moomoo OAuth session and disconnect stream",
+        "responses": {
+          "200": {
+            "description": "Logged out"
+          }
+        }
+      }
+    },
+    "/ai/providers": {
+      "get": {
+        "summary": "Configured Literoute AI gateway aliases (never returns secret keys)",
+        "responses": {
+          "200": {
+            "description": "Provider metadata"
+          }
+        }
+      }
+    },
+    "/ai/chat": {
+      "post": {
+        "summary": "Authenticated AI chart assistant completion via Literoute gateway (JSON or SSE stream)",
+        "responses": {
+          "200": {
+            "description": "Assistant reply or SSE stream"
+          },
+          "403": {
+            "description": "Cross-origin denied"
+          },
+          "503": {
+            "description": "AI gateway unavailable"
+          }
+        }
+      }
+    },
+    "/ai/key": {
+      "put": {
+        "summary": "Retired direct provider key editor (returns 410 Gone migration notice)",
+        "responses": {
+          "410": {
+            "description": "Migrated to server-side Literoute configuration"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Retired direct provider key deletion (returns 410 Gone migration notice)",
+        "responses": {
+          "410": {
+            "description": "Migrated to server-side Literoute configuration"
+          }
+        }
+      }
+    },
+    "/history/status": {
+      "get": {
+        "summary": "Downloaded local history status and active jobs",
+        "responses": {
+          "200": {
+            "description": "History status"
+          }
+        }
+      }
+    },
+    "/history/bars": {
+      "get": {
+        "summary": "Downloaded crypto history bars",
+        "responses": {
+          "200": {
+            "description": "Compact bar tuples"
+          }
+        }
+      }
+    },
+    "/history/older": {
+      "get": {
+        "summary": "Downloaded Yahoo/Alpaca older intraday bars with fallback provenance",
+        "responses": {
+          "200": {
+            "description": "Older bars and source provenance"
+          }
+        }
+      }
+    },
+    "/history/settings": {
+      "post": {
+        "summary": "Update local history settings (auto-backfill, Alpaca credentials)",
+        "responses": {
+          "200": {
+            "description": "Updated history status"
+          }
+        }
+      }
+    },
+    "/history/prefetch": {
+      "post": {
+        "summary": "Trigger background history prefetch for active chart",
+        "responses": {
+          "200": {
+            "description": "Prefetch scheduled"
+          }
+        }
+      }
+    },
+    "/history/download": {
+      "post": {
+        "summary": "Start explicit history download job",
+        "responses": {
+          "200": {
+            "description": "Job ID"
+          }
+        }
+      }
+    },
+    "/history/cancel": {
+      "post": {
+        "summary": "Cancel an active history download job",
+        "responses": {
+          "200": {
+            "description": "Cancellation result"
+          }
+        }
+      }
+    },
+    "/history/delete": {
+      "post": {
+        "summary": "Delete downloaded local history for one symbol or all symbols",
+        "responses": {
+          "200": {
+            "description": "Updated history status"
+          }
+        }
+      }
+    },
+    "/smart-money/wallets": {
+      "get": {
+        "summary": "Temporary read-only StratLab Smart Money wallets proxy (retirable via SMART_MONEY_PROXY_ENABLED=0)",
+        "responses": {
+          "200": {
+            "description": "Wallets envelope"
+          },
+          "410": {
+            "description": "Retired when proxy disabled"
+          }
+        }
+      }
+    },
+    "/smart-money/signals": {
+      "get": {
+        "summary": "Temporary read-only StratLab Smart Money signals proxy (retirable via SMART_MONEY_PROXY_ENABLED=0)",
+        "responses": {
+          "200": {
+            "description": "Signals envelope"
+          },
+          "410": {
+            "description": "Retired when proxy disabled"
+          }
+        }
+      }
+    },
+    "/smart-money/flow": {
+      "get": {
+        "summary": "Temporary read-only StratLab Smart Money derivatives & flow proxy (retirable via SMART_MONEY_PROXY_ENABLED=0)",
+        "responses": {
+          "200": {
+            "description": "Flow envelope"
+          },
+          "410": {
+            "description": "Retired when proxy disabled"
+          }
+        }
+      }
+    },
+    "/smart-money/rankings": {
+      "get": {
+        "summary": "Temporary read-only StratLab Smart Money rankings proxy (retirable via SMART_MONEY_PROXY_ENABLED=0)",
+        "responses": {
+          "200": {
+            "description": "Rankings envelope"
+          },
+          "410": {
+            "description": "Retired when proxy disabled"
+          }
+        }
+      }
+    },
+    "/modules/smart-money/health": {
+      "get": {
+        "summary": "Portable Smart Money module health, collector lease, and feed freshness",
+        "responses": {
+          "200": {
+            "description": "Module health"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/modules/smart-money/signals": {
+      "get": {
+        "summary": "Portable Smart Money tenant-scoped signals list",
+        "responses": {
+          "200": {
+            "description": "Signals envelope"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/modules/smart-money/wallets": {
+      "get": {
+        "summary": "Portable Smart Money tenant-scoped wallets list",
+        "responses": {
+          "200": {
+            "description": "Wallets envelope"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/modules/smart-money/ranking": {
+      "get": {
+        "summary": "Portable Smart Money live signal ranking",
+        "responses": {
+          "200": {
+            "description": "Ranking envelope"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/modules/smart-money/stream": {
+      "get": {
+        "summary": "Portable Smart Money SSE signal stream",
+        "responses": {
+          "200": {
+            "description": "text/event-stream"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/modules/smart-money/snapshots": {
+      "get": {
+        "summary": "Portable Smart Money research snapshot export catalog",
+        "responses": {
+          "200": {
+            "description": "Snapshot catalog"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
+    "/modules/smart-money/snapshots/export": {
+      "get": {
+        "summary": "Authenticated lookahead-safe Smart Money snapshot export with SHA-256 digest and coverage metadata",
+        "responses": {
+          "200": {
+            "description": "Snapshot export payload"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Missing export scope"
+          }
+        }
+      }
+    },
+    "/logo/{path}": {
+      "get": {
+        "summary": "Cached company/asset logo proxy",
+        "responses": {
+          "200": {
+            "description": "Image bytes"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
     "/yahoo/chart": {
       "get": {
-        "summary": "OHLCV bars for a symbol and timeframe (Unix seconds)",
+        "summary": "OHLCV bars for a symbol and timeframe (Unix seconds) with parity provenance metadata",
         "parameters": [
           {
             "name": "symbol",
@@ -362,49 +793,6 @@
           },
           "404": {
             "description": "Not found"
-          }
-        }
-      }
-    },
-    "/moomoo-oauth/status": {
-      "get": {
-        "summary": "Moomoo OAuth session status",
-        "responses": {
-          "200": {
-            "description": "OAuth status"
-          }
-        }
-      }
-    },
-    "/moomoo-oauth/logout": {
-      "post": {
-        "summary": "Clear Moomoo OAuth session and disconnect stream",
-        "responses": {
-          "200": {
-            "description": "Logged out"
-          }
-        }
-      }
-    },
-    "/ai/providers": {
-      "get": {
-        "summary": "Configured AI providers (never returns secret keys)",
-        "responses": {
-          "200": {
-            "description": "Provider metadata"
-          }
-        }
-      }
-    },
-    "/ai/chat": {
-      "post": {
-        "summary": "Same-origin AI chart assistant completion",
-        "responses": {
-          "200": {
-            "description": "Assistant reply"
-          },
-          "403": {
-            "description": "Cross-origin denied"
           }
         }
       }

@@ -248,13 +248,22 @@ export class SmartMoneyCollector {
 
     await this.runLiveTick(nowMs);
     await this.runNextBackfillJob(nowMs);
+    if (this.fenceToken != null) {
+      this.store.heartbeatCollectorLease(this.leaseName, this.ownerId, this.fenceToken, this.clock.nowMs(), this.leaseTtlMs);
+    }
     return this.health();
   }
 
   async triggerNow(): Promise<CollectorHealth> {
-    if (this.fenceToken == null) return this.health();
+    if (this.fenceToken == null) {
+      try {
+        this.start();
+      } catch {
+        return this.health();
+      }
+    }
     const nowMs = this.clock.nowMs();
-    if (this.lastTickAt != null && nowMs - this.lastTickAt < 5000) {
+    if (this.lastTickAt != null && nowMs - this.lastTickAt < 2000) {
       return this.health();
     }
     this.nextAttemptAtMs = 0;

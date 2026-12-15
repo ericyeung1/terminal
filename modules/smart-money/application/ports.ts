@@ -30,6 +30,8 @@ export interface SignalFilters {
   instrumentId?: string;
   direction?: 'long' | 'short' | 'neutral';
   minScore?: number;
+  actionableOnly?: boolean;
+  asOfMs?: number;
   limit: number;
   offset: number;
 }
@@ -37,6 +39,7 @@ export interface SignalFilters {
 export interface WalletFilters {
   instrumentId?: string;
   chain?: string;
+  asOfMs?: number;
   limit: number;
   offset: number;
 }
@@ -229,6 +232,26 @@ export interface SmartMoneyStore {
 
   /** Bounded retention: deletes old raw operational rows, never checkpoints/leases/watchlists/jobs. */
   pruneBefore(cutoffMs: number): PruneResult;
+
+  listTrackedWallets(): Array<{
+    walletId: string;
+    chain: string;
+    address: string;
+    label: string;
+    category: string;
+    isDefault: boolean;
+  }>;
+  upsertTrackedWallet(input: {
+    walletId: string;
+    tenantId: string;
+    chain: string;
+    address: string;
+    label: string;
+    category: string;
+    isDefault?: boolean;
+    nowMs: number;
+  }): void;
+  deleteTrackedWallet(walletId: string): boolean;
 }
 
 export interface ProviderPullRequest {

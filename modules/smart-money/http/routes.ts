@@ -3,10 +3,12 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ModuleRouteSpec } from '../../../http/module-registry.ts';
 import { SAFE_INSTRUMENT_ID_RE } from '../../../types/contracts.ts';
-import type { SmartMoneyFlowMetric } from '../../../types/smart-money.ts';
+import type { SmartMoneyFlowMetric, SmartMoneySignal } from '../../../types/smart-money.ts';
 import type { SmartMoneyApplication } from '../application/service.ts';
 import type { Clock, SignalFilters, SmartMoneyStore, WalletFilters } from '../application/ports.ts';
 import { SNAPSHOT_KIND, SnapshotRequestError, type SnapshotExportParams } from '../application/snapshots.ts';
+import { computeLiveRanking } from '../domain/ranking.ts';
+import type { HistoricalReplaySnapshot } from '../adapters/historical-replay-provider.ts';
 
 type SendJson = (res: ServerResponse, status: number, body: unknown) => void;
 
@@ -24,9 +26,14 @@ export interface SmartMoneyHttpContext {
     instrumentId?: string;
     metric?: string;
     window?: string;
+    asOfMs?: number;
     limit: number;
     offset: number;
   }) => { rows: SmartMoneyFlowMetric[]; total: number };
+  fetchReplaySnapshot?: (
+    asOfMs: number,
+    options?: { instrumentId?: string; chartSymbol?: string },
+  ) => Promise<HistoricalReplaySnapshot | null>;
   getWarnings?: () => string[];
   addTrackedWallet?: (input: { chain: string; address: string; label: string; category?: string }) => Promise<unknown>;
   deleteTrackedWallet?: (walletId: string) => Promise<boolean>;
@@ -60,10 +67,29 @@ function intParam(params: URLSearchParams, name: string, fallback: number, min: 
   return Math.min(max, Math.max(min, value));
 }
 
+function parseAsOfMs(params: URLSearchParams): { asOfMs?: number } | { error: string; code: string } {
+  const raw = String(params.get('asOf') || '').trim();
+  if (!raw) return {};
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return { error: 'Invalid asOf timestamp.', code: 'invalid_as_of' };
+    const ms = n < 1e12 ? Math.floor(n * 1000) : Math.floor(n);
+    return { asOfMs: ms };
+  }
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return { error: 'Invalid asOf timestamp.', code: 'invalid_as_of' };
+  }
+  return { asOfMs: parsed };
+}
+
 function parseSignalFilters(params: URLSearchParams): SignalFilters | { error: string; code: string } {
+  const asOf = parseAsOfMs(params);
+  if ('error' in asOf) return asOf;
   const filters: SignalFilters = {
     limit: intParam(params, 'limit', 25, 1, 100),
     offset: intParam(params, 'offset', 0, 0, 100000),
+    ...(asOf.asOfMs !== undefined ? { asOfMs: asOf.asOfMs } : {}),
   };
   const instrumentId = String(params.get('instrumentId') || '').trim();
   if (instrumentId) {
@@ -81,13 +107,20 @@ function parseSignalFilters(params: URLSearchParams): SignalFilters | { error: s
     if (!Number.isFinite(n) || n < 0 || n > 1) return { error: 'minScore must be between 0 and 1.', code: 'invalid_min_score' };
     filters.minScore = n;
   }
+  const actionableRaw = String(params.get('actionableOnly') || '').trim().toLowerCase();
+  if (actionableRaw === '1' || actionableRaw === 'true') {
+    filters.actionableOnly = true;
+  }
   return filters;
 }
 
 function parseWalletFilters(params: URLSearchParams): WalletFilters | { error: string; code: string } {
+  const asOf = parseAsOfMs(params);
+  if ('error' in asOf) return asOf;
   const filters: WalletFilters = {
     limit: intParam(params, 'limit', 25, 1, 100),
     offset: intParam(params, 'offset', 0, 0, 100000),
+    ...(asOf.asOfMs !== undefined ? { asOfMs: asOf.asOfMs } : {}),
   };
   const instrumentId = String(params.get('instrumentId') || '').trim();
   if (instrumentId) {
@@ -160,20 +193,25 @@ export function createSmartMoneyHttpRoutes({
     return { ctx, tenant: tenantFor(principal) };
   };
 
-  const sourceFor = (ctx: SmartMoneyHttpContext) => {
+  const sourceFor = (ctx: SmartMoneyHttpContext, asOfMs?: number, replaySources?: string[]) => {
     const nowMs = ctx.clock.nowMs();
     const feed = ctx.store.getFeedState(ctx.feedSourceId);
     const availableMs = feed?.lastEventMs ?? null;
     const ageMs = availableMs == null ? null : Math.max(0, nowMs - availableMs);
-    const stale = ageMs == null ? true : ageMs > ctx.staleMs;
+    const stale = asOfMs !== undefined ? false : (ageMs == null ? true : ageMs > ctx.staleMs);
+    const replayLabel = replaySources && replaySources.length > 0
+      ? `Exchange Replay (${replaySources.map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' · ')})`
+      : (ctx.feedSourceId === 'smart-money-multichain-live' ? 'Terminal Multi-Chain Smart Money' : 'Terminal Smart Money');
     return {
       id: ctx.feedSourceId === 'smart-money-multichain-live' ? 'smart-money-multichain-live' : 'smart-money-module',
-      label: ctx.feedSourceId === 'smart-money-multichain-live' ? 'Terminal Multi-Chain Smart Money' : 'Terminal Smart Money',
-      status: feed ? (stale ? 'stale' : 'ok') : 'degraded',
-      asOf: feed?.lastAvailableAt || ctx.clock.nowIso(),
+      label: asOfMs !== undefined ? replayLabel : (ctx.feedSourceId === 'smart-money-multichain-live' ? 'Terminal Multi-Chain Smart Money' : 'Terminal Smart Money'),
+      status: asOfMs !== undefined ? 'ok' : (feed ? (stale ? 'stale' : 'ok') : 'degraded'),
+      asOf: asOfMs !== undefined ? new Date(asOfMs).toISOString() : (feed?.lastAvailableAt || ctx.clock.nowIso()),
       fetchedAt: ctx.clock.nowIso(),
       stale,
-      reason: feed ? (stale ? 'Collector feed is older than the staleness threshold.' : undefined) : 'No collector feed has been recorded yet.',
+      reason: asOfMs !== undefined
+        ? undefined
+        : (feed ? (stale ? 'Collector feed is older than the staleness threshold.' : undefined) : 'No collector feed has been recorded yet.'),
     };
   };
 
@@ -206,13 +244,25 @@ export function createSmartMoneyHttpRoutes({
     filters: object,
     pagination: { limit: number; offset: number; total: number },
     data: Record<string, unknown>,
+    asOfMs?: number,
+    replayMeta?: { sources?: string[]; warnings?: string[] },
   ) => ({
     schemaVersion: 1,
     view,
-    source: sourceFor(ctx),
+    source: sourceFor(ctx, asOfMs, replayMeta?.sources),
+    ...(asOfMs !== undefined
+      ? {
+          replay: {
+            active: true,
+            asOf: new Date(asOfMs).toISOString(),
+            asOfMs,
+            ...(replayMeta?.sources?.length ? { sources: replayMeta.sources } : {}),
+          },
+        }
+      : {}),
     filters,
     pagination: { ...pagination, hasMore: pagination.offset + pagination.limit < pagination.total },
-    warnings: ctx.getWarnings?.() ?? [],
+    warnings: replayMeta?.warnings ?? (ctx.getWarnings?.() ?? []),
     ...data,
   });
 
@@ -230,7 +280,16 @@ export function createSmartMoneyHttpRoutes({
     return true;
   };
 
-  const handleSignals: ModuleRouteSpec['handler'] = (url, req, res) => {
+  const mergeByEventId = <T extends { sourceEventId: string; availableAt: string }>(local: T[], remote: T[]): T[] => {
+    const byId = new Map<string, T>();
+    for (const item of local) byId.set(item.sourceEventId, item);
+    for (const item of remote) {
+      if (!byId.has(item.sourceEventId)) byId.set(item.sourceEventId, item);
+    }
+    return [...byId.values()].sort((a, b) => Date.parse(b.availableAt) - Date.parse(a.availableAt));
+  };
+
+  const handleSignals: ModuleRouteSpec['handler'] = async (url, req, res) => {
     const auth = requireContext(req, res);
     if (!auth) return true;
     const parsed = parseSignalFilters(url.searchParams);
@@ -242,7 +301,34 @@ export function createSmartMoneyHttpRoutes({
     if (page.total === 0 && auth.ctx.collectorTenantId && auth.ctx.collectorTenantId !== auth.tenant) {
       page = auth.ctx.application.signals.list(auth.ctx.collectorTenantId, parsed);
     }
-    sendJson(res, 200, envelope(auth.ctx, 'signals', parsed, { limit: parsed.limit, offset: parsed.offset, total: page.total }, { signals: page.rows }));
+    let replayMeta: { sources?: string[]; warnings?: string[] } | undefined;
+    if (
+      parsed.asOfMs !== undefined
+      && auth.ctx.fetchReplaySnapshot
+      && (page.total === 0 || parsed.asOfMs < auth.ctx.clock.nowMs() - 10 * 60_000)
+    ) {
+      const chartSymbol = String(url.searchParams.get('chartSymbol') || '').trim().slice(0, 48) || undefined;
+      const snap = await auth.ctx.fetchReplaySnapshot(parsed.asOfMs, {
+        instrumentId: parsed.instrumentId,
+        chartSymbol,
+      });
+      if (snap) {
+        replayMeta = { sources: snap.activeSources, warnings: snap.warnings };
+        const filteredRemote = snap.signals.filter((s: SmartMoneySignal) => {
+          if (parsed.instrumentId && s.instrumentId !== parsed.instrumentId) return false;
+          if (parsed.direction && s.direction !== parsed.direction) return false;
+          if (parsed.minScore !== undefined && s.confidence.score < parsed.minScore) return false;
+          if (parsed.actionableOnly && ((s.direction !== 'long' && s.direction !== 'short') || s.confidence.score < 0.6)) return false;
+          return true;
+        });
+        const merged = mergeByEventId(page.rows, filteredRemote);
+        page = {
+          rows: merged.slice(parsed.offset, parsed.offset + parsed.limit),
+          total: merged.length,
+        };
+      }
+    }
+    sendJson(res, 200, envelope(auth.ctx, 'signals', parsed, { limit: parsed.limit, offset: parsed.offset, total: page.total }, { signals: page.rows }, parsed.asOfMs, replayMeta));
     return true;
   };
 
@@ -258,13 +344,18 @@ export function createSmartMoneyHttpRoutes({
     if (page.total === 0 && auth.ctx.collectorTenantId && auth.ctx.collectorTenantId !== auth.tenant) {
       page = auth.ctx.application.wallets.list(auth.ctx.collectorTenantId, parsed);
     }
-    sendJson(res, 200, envelope(auth.ctx, 'wallets', parsed, { limit: parsed.limit, offset: parsed.offset, total: page.total }, { wallets: page.rows }));
+    sendJson(res, 200, envelope(auth.ctx, 'wallets', parsed, { limit: parsed.limit, offset: parsed.offset, total: page.total }, { wallets: page.rows }, parsed.asOfMs));
     return true;
   };
 
-  const handleRanking: ModuleRouteSpec['handler'] = (url, req, res) => {
+  const handleRanking: ModuleRouteSpec['handler'] = async (url, req, res) => {
     const auth = requireContext(req, res);
     if (!auth) return true;
+    const asOf = parseAsOfMs(url.searchParams);
+    if ('error' in asOf) {
+      sendJson(res, 400, { error: asOf.error, code: asOf.code });
+      return true;
+    }
     const limit = intParam(url.searchParams, 'limit', 25, 1, 100);
     const rawMin = url.searchParams.get('minScore');
     const minScore = rawMin == null || rawMin === '' ? 0 : Number(rawMin);
@@ -272,11 +363,38 @@ export function createSmartMoneyHttpRoutes({
       sendJson(res, 400, { error: 'minScore must be between 0 and 1.', code: 'invalid_min_score' });
       return true;
     }
-    let ranking = auth.ctx.application.ranking.live(auth.tenant, { limit, minScore });
+    let ranking = auth.ctx.application.ranking.live(auth.tenant, { limit, minScore, asOfMs: asOf.asOfMs });
     if (ranking.length === 0 && auth.ctx.collectorTenantId && auth.ctx.collectorTenantId !== auth.tenant) {
-      ranking = auth.ctx.application.ranking.live(auth.ctx.collectorTenantId, { limit, minScore });
+      ranking = auth.ctx.application.ranking.live(auth.ctx.collectorTenantId, { limit, minScore, asOfMs: asOf.asOfMs });
     }
-    sendJson(res, 200, envelope(auth.ctx, 'ranking', { minScore }, { limit, offset: 0, total: ranking.length }, { ranking }));
+    let replayMeta: { sources?: string[]; warnings?: string[] } | undefined;
+    if (
+      asOf.asOfMs !== undefined
+      && auth.ctx.fetchReplaySnapshot
+      && (ranking.length === 0 || asOf.asOfMs < auth.ctx.clock.nowMs() - 10 * 60_000)
+    ) {
+      const chartSymbol = String(url.searchParams.get('chartSymbol') || '').trim().slice(0, 48) || undefined;
+      const snap = await auth.ctx.fetchReplaySnapshot(asOf.asOfMs, { chartSymbol });
+      if (snap) {
+        replayMeta = { sources: snap.activeSources, warnings: snap.warnings };
+        if (snap.signals.length > 0) {
+          ranking = computeLiveRanking(snap.signals, { nowMs: asOf.asOfMs, minScore, limit });
+        }
+      }
+    }
+    sendJson(
+      res,
+      200,
+      envelope(
+        auth.ctx,
+        'ranking',
+        { minScore, ...(asOf.asOfMs !== undefined ? { asOfMs: asOf.asOfMs } : {}) },
+        { limit, offset: 0, total: ranking.length },
+        { ranking },
+        asOf.asOfMs,
+        replayMeta,
+      ),
+    );
     return true;
   };
 
@@ -379,18 +497,58 @@ export function createSmartMoneyHttpRoutes({
     return true;
   };
 
-  const handleFlow: ModuleRouteSpec['handler'] = (url, req, res) => {
+  const handleFlow: ModuleRouteSpec['handler'] = async (url, req, res) => {
     const auth = requireContext(req, res);
     if (!auth) return true;
+    const asOf = parseAsOfMs(url.searchParams);
+    if ('error' in asOf) {
+      sendJson(res, 400, { error: asOf.error, code: asOf.code });
+      return true;
+    }
     const limit = intParam(url.searchParams, 'limit', 25, 1, 100);
     const offset = intParam(url.searchParams, 'offset', 0, 0, 100000);
     const instrumentId = String(url.searchParams.get('instrumentId') || '').trim() || undefined;
     const metric = String(url.searchParams.get('metric') || '').trim() || undefined;
     const window = String(url.searchParams.get('window') || '').trim() || undefined;
-    const result = auth.ctx.listFlowMetrics
-      ? auth.ctx.listFlowMetrics({ instrumentId, metric, window, limit, offset })
+    let result = auth.ctx.listFlowMetrics
+      ? auth.ctx.listFlowMetrics({ instrumentId, metric, window, asOfMs: asOf.asOfMs, limit, offset })
       : { rows: [], total: 0 };
-    sendJson(res, 200, envelope(auth.ctx, 'flow', { instrumentId, metric, window }, { limit, offset, total: result.total }, { flow: result.rows }));
+    let replayMeta: { sources?: string[]; warnings?: string[] } | undefined;
+    if (
+      asOf.asOfMs !== undefined
+      && auth.ctx.fetchReplaySnapshot
+      && (result.total === 0 || asOf.asOfMs < auth.ctx.clock.nowMs() - 10 * 60_000)
+    ) {
+      const chartSymbol = String(url.searchParams.get('chartSymbol') || '').trim().slice(0, 48) || undefined;
+      const snap = await auth.ctx.fetchReplaySnapshot(asOf.asOfMs, { instrumentId, chartSymbol });
+      if (snap) {
+        replayMeta = { sources: snap.activeSources, warnings: snap.warnings };
+        const filteredRemote = snap.flow.filter((r) => {
+          if (instrumentId && r.instrumentId !== instrumentId) return false;
+          if (metric && r.metric !== metric) return false;
+          if (window && r.window !== window) return false;
+          return true;
+        });
+        const merged = mergeByEventId(result.rows, filteredRemote);
+        result = {
+          rows: merged.slice(offset, offset + limit),
+          total: merged.length,
+        };
+      }
+    }
+    sendJson(
+      res,
+      200,
+      envelope(
+        auth.ctx,
+        'flow',
+        { instrumentId, metric, window, ...(asOf.asOfMs !== undefined ? { asOfMs: asOf.asOfMs } : {}) },
+        { limit, offset, total: result.total },
+        { flow: result.rows },
+        asOf.asOfMs,
+        replayMeta,
+      ),
+    );
     return true;
   };
 

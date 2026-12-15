@@ -71,9 +71,11 @@ export function createYahooQuotes({ yahooGet }) {
           const closes = r.indicators?.quote?.[0]?.close || [];
           const rthStart = m.currentTradingPeriod?.regular?.start || 0;
           const rthEnd = m.currentTradingPeriod?.regular?.end || 0;
+          const nowSec = Math.floor(now / 1000);
+          const inRthWindow = rthStart > 0 && rthEnd > 0 && nowSec >= rthStart && nowSec < rthEnd;
           const isEquityLike = !/^[\^]|[=](X|F)$/i.test(String(m.symbol || sym));
           let extPrice = null, extChange = null, extChangeAbs = null, extSession = null;
-          if (isEquityLike) {
+          if (isEquityLike && !inRthWindow) {
             for (let i = ts.length - 1; i >= 0; i--) {
               const c = closes[i];
               if (!Number.isFinite(c)) continue;
@@ -108,12 +110,18 @@ export function createYahooQuotes({ yahooGet }) {
             exchange: m.fullExchangeName || m.exchangeName || '',
           };
           if (Number.isFinite(q.price)) {
-            cached = { ts: now, q };
+            cached = { ts: now, rthStart, rthEnd, q };
             _yqChartCache.set(sym, cached);
           }
         } catch {}
       }
-      if (cached?.q) out.push(cached.q);
+      if (cached?.q) {
+        const nowSec = Math.floor(now / 1000);
+        const cachedInRth = cached.rthStart > 0 && cached.rthEnd > 0 && nowSec >= cached.rthStart && nowSec < cached.rthEnd;
+        out.push(cachedInRth && cached.q.extPrice != null
+          ? { ...cached.q, extPrice: null, extChange: null, extChangeAbs: null, extSession: null }
+          : cached.q);
+      }
     }));
     return out;
   }
