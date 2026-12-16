@@ -1,0 +1,35 @@
+{
+  "name": "RSI Mean Reversion (JSON)",
+  "overlay": false,
+  "strategy": {
+    "capital": 10000,
+    "size": { "percent": 100 },
+    "commission": 0.1,
+    "fillOn": "open"
+  },
+  "inputs": {
+    "length": { "title": "RSI length", "default": 14, "min": 2 },
+    "oversold": { "title": "Buy when RSI crosses above", "default": 30 },
+    "exitLevel": { "title": "Sell when RSI reaches", "default": 60 },
+    "stopLoss": { "title": "Stop loss %", "default": 8, "min": 0, "step": 0.5 }
+  },
+  "indicators": {
+    "r": { "fn": "rsi", "source": "close", "length": "$length" }
+  },
+  "plots": [
+    { "series": "r", "title": "RSI", "color": "#7E57C2" }
+  ],
+  "hlines": [
+    { "price": "$oversold", "color": "#34B886" },
+    { "price": "$exitLevel", "color": "#EC5246" }
+  ],
+  "entries": [
+    { "id": "Buy", "side": "long", "when": "crossover(r, oversold)" }
+  ],
+  "closes": [
+    { "id": "Buy", "when": "r >= exitLevel" }
+  ],
+  "exits": [
+    { "stopLoss": "$stopLoss" }
+  ]
+}

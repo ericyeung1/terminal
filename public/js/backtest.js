@@ -10,6 +10,8 @@
 //    slippage_bps, borrow_fee_annual_pct), 5 position sizing modes, daily loss limit, time stops,
 //    min-profit exit gating, and asset-class annualization (252d equities / 365d crypto).
 
+import { classifyUsMarketSession } from './market-sessions.js';
+
 const DEFAULTS = {
   initialCapital: 10000,
   sizeType: 'percent', // 'percent' of equity, 'cash' amount, or 'fixed' quantity
@@ -42,6 +44,10 @@ const DEFAULTS = {
   dataStartTs: null,           // optional UTC seconds window start (indicators warm up prior to this)
   dataEndTs: null,             // optional UTC seconds window end
   atrSeries: null,             // optional precomputed ATR(14) series for volatility_atr sizing
+  // Schema V2 (VectorBT parity) options (neutral defaults for 100% backward compatibility)
+  session: null,               // null | 'rth' | 'extended' | '24x7'
+  freq: null,                  // optional bar frequency label ('1m', '5m', '1h', '1d', ...)
+  tzOffset: 0,                 // chart display-time offset from UTC in seconds
 };
 
 export const STRATEGY_DEFAULTS = DEFAULTS;
@@ -141,6 +147,11 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
   const equityAt = (price) => P.initialCapital + realized + openPnl(price);
   const side = () => lots[0]?.side || null;
   const inWindow = (ts) => (P.dataStartTs == null || ts >= P.dataStartTs) && (P.dataEndTs == null || ts <= P.dataEndTs);
+  const inSession = (bar) => {
+    if (P.session !== 'rth' || (tfSec || 86400) >= 86400) return true;
+    const utcSec = Number.isFinite(bar?.utcTime) ? bar.utcTime : (bar.time - (P.tzOffset || 0));
+    return classifyUsMarketSession(utcSec) === 'rth';
+  };
   const elapsedDaysReached = (lot, i, days) => {
     if (!(days > 0)) return false;
     if ((tfSec || 86400) >= 86400) return (i - lot.i) >= days;
@@ -262,6 +273,7 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
   function openLot(order, price, i) {
     if (dailyHalted) return;
     if (!inWindow(bars[i].time)) return;
+    if (!inSession(bars[i])) return;
     const px = slip(price, order.dir === 'long');
     const eq = equityAt(price);
     const qty = computeOrderQty(order, px, eq, i);
@@ -490,7 +502,7 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
       }
     }
 
-    if (!dailyHalted && inWindow(b.time)) {
+    if (!dailyHalted && inWindow(b.time) && inSession(b)) {
       for (const r of rules.entries || []) {
         if (truthy(r.when, i)) queue.push({ type: 'entry', id: r.id, dir: r.dir, qty: r.qty, comment: r.comment });
       }

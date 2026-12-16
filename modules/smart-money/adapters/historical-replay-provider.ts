@@ -57,6 +57,17 @@ export function extractReplayCoin(raw?: string | null): string | null {
   return token;
 }
 
+/** Extracts a crypto coin symbol for derivatives series (returns null for equities like YAHOO:NVDA). */
+export function extractSeriesCoin(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const upper = raw.trim().toUpperCase();
+  if (!upper) return null;
+  const isEquityPrefix = /^(YAHOO|MOOMOO|TWELVE|EQ):|^US\./.test(upper);
+  const hasCryptoQuote = /[-/]?(USDT|USDC|USD|PERP|SWAP)$/.test(upper);
+  if (isEquityPrefix && !hasCryptoQuote) return null;
+  return extractReplayCoin(upper);
+}
+
 async function fetchJson<T>(fetchImpl: typeof fetch, url: string, init?: RequestInit): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -85,6 +96,27 @@ export interface HistoricalReplaySnapshot {
   flow: SmartMoneyFlowMetric[];
   warnings: string[];
   activeSources: string[];
+}
+
+export interface SmartMoneySeriesPoint {
+  /** UTC timestamp in seconds. */
+  time: number;
+  fundingRate: number | null;
+  fundingApr: number | null;
+  basisBps: number | null;
+  oiUsd: number | null;
+  oiChangePct: number | null;
+  topTraderRatio: number | null;
+  smBias: number;
+}
+
+export interface SmartMoneySeriesResult {
+  coin: string | null;
+  supported: boolean;
+  sources: string[];
+  fromSec: number;
+  toSec: number;
+  points: SmartMoneySeriesPoint[];
 }
 
 interface HlFundingRow {
@@ -120,6 +152,8 @@ export class HistoricalExchangeReplayProvider {
   private readonly logger?: Logger | null;
   private readonly snapshotCache = new Map<string, { expiresAt: number; data: HistoricalReplaySnapshot }>();
   private readonly inflight = new Map<string, Promise<HistoricalReplaySnapshot>>();
+  private readonly seriesCache = new Map<string, { expiresAt: number; data: SmartMoneySeriesResult }>();
+  private readonly seriesInflight = new Map<string, Promise<SmartMoneySeriesResult>>();
   private readonly tvlCache = new Map<string, { expiresAt: number; points: Array<{ ms: number; tvl: number }> }>();
 
   constructor({
@@ -648,5 +682,277 @@ export class HistoricalExchangeReplayProvider {
       .sort((a, b) => a.ms - b.ms);
     this.tvlCache.set(chain, { expiresAt: nowMs + TVL_CACHE_TTL_MS, points });
     return points;
+  }
+
+  /**
+   * Fetches point-in-time historical Smart Money derivatives series (Hyperliquid funding/basis +
+   * OKX open interest & top-trader L/S ratio) for YAML/JSON strategy backtesting and Bar Replay.
+   * Strictly enforces <= toMs (zero lookahead) and returns supported=false immediately for equities.
+   */
+  async pullSeries(
+    symbol: string,
+    options: { fromMs?: number; toMs?: number } = {},
+  ): Promise<SmartMoneySeriesResult> {
+    const nowMs = Date.now();
+    const toMs = Math.min(Math.floor(options.toMs ?? nowMs), nowMs);
+    const defaultSpanMs = 90 * DAY_MS;
+    const maxSpanMs = 180 * DAY_MS;
+    const rawFromMs = options.fromMs != null ? Math.floor(options.fromMs) : toMs - defaultSpanMs;
+    const fromMs = Math.max(toMs - maxSpanMs, Math.min(rawFromMs, toMs));
+    const fromSec = Math.floor(fromMs / 1000);
+    const toSec = Math.floor(toMs / 1000);
+
+    const coin = extractSeriesCoin(symbol);
+    if (!coin) {
+      return { coin: null, supported: false, sources: [], fromSec, toSec, points: [] };
+    }
+
+    const fromBucket = Math.floor(fromMs / (6 * HOUR_MS));
+    const toBucket = Math.floor(toMs / HOUR_MS);
+    const cacheKey = `${coin}|${fromBucket}|${toBucket}`;
+    const cached = this.seriesCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) {
+      return {
+        ...cached.data,
+        fromSec,
+        toSec,
+        points: cached.data.points.filter((p) => p.time <= toSec),
+      };
+    }
+
+    const existing = this.seriesInflight.get(cacheKey);
+    if (existing) {
+      const result = await existing;
+      return {
+        ...result,
+        fromSec,
+        toSec,
+        points: result.points.filter((p) => p.time <= toSec),
+      };
+    }
+
+    const promise = this.fetchCoinSeries(coin, fromMs, toMs)
+      .then((res) => {
+        this.seriesCache.set(cacheKey, { expiresAt: Date.now() + 5 * 60_000, data: res });
+        if (this.seriesCache.size > SNAPSHOT_CACHE_MAX) {
+          const oldest = this.seriesCache.keys().next().value;
+          if (oldest) this.seriesCache.delete(oldest);
+        }
+        return res;
+      })
+      .finally(() => {
+        this.seriesInflight.delete(cacheKey);
+      });
+
+    this.seriesInflight.set(cacheKey, promise);
+    const result = await promise;
+    return {
+      ...result,
+      fromSec,
+      toSec,
+      points: result.points.filter((p) => p.time <= toSec),
+    };
+  }
+
+  private async fetchCoinSeries(
+    coin: string,
+    fromMs: number,
+    toMs: number,
+  ): Promise<SmartMoneySeriesResult> {
+    const warmupFromMs = fromMs - 24 * HOUR_MS;
+    const sources: string[] = [];
+
+    const [fundingRows, oiRows, lsRows] = await Promise.all([
+      this.fetchHlFundingRange(coin, warmupFromMs, toMs),
+      this.fetchOkxRange(coin, 'open-interest-history', warmupFromMs, toMs, (row) => Number(row[3] ?? row[2] ?? 0)),
+      this.fetchOkxRange(coin, 'long-short-account-ratio-contract-top-trader', warmupFromMs, toMs, (row) => Number(row[1])),
+    ]);
+
+    if (fundingRows.length > 0) sources.push('hyperliquid');
+    if (oiRows.length > 0 || lsRows.length > 0) sources.push('okx');
+
+    if (fundingRows.length === 0 && oiRows.length === 0 && lsRows.length === 0) {
+      return {
+        coin,
+        supported: false,
+        sources,
+        fromSec: Math.floor(fromMs / 1000),
+        toSec: Math.floor(toMs / 1000),
+        points: [],
+      };
+    }
+
+    // Collect all unique timestamps in seconds across sources (sorted ascending, <= toMs)
+    const timeSet = new Set<number>();
+    for (const r of fundingRows) timeSet.add(Math.floor(r.time / 1000));
+    for (const r of oiRows) timeSet.add(Math.floor(r.time / 1000));
+    for (const r of lsRows) timeSet.add(Math.floor(r.time / 1000));
+    const times = [...timeSet].sort((a, b) => a - b);
+
+    const STALE_SEC = 48 * 3600;
+    const points: SmartMoneySeriesPoint[] = [];
+    let fi = -1;
+    let oi = -1;
+    let oiPrev = -1;
+    let li = -1;
+    const fromSec = Math.floor(fromMs / 1000);
+    const toSec = Math.floor(toMs / 1000);
+
+    for (const tSec of times) {
+      if (tSec > toSec) break;
+      const tMs = tSec * 1000 + 999;
+      while (fi + 1 < fundingRows.length && fundingRows[fi + 1].time <= tMs) fi += 1;
+      while (oi + 1 < oiRows.length && oiRows[oi + 1].time <= tMs) oi += 1;
+      while (li + 1 < lsRows.length && lsRows[li + 1].time <= tMs) li += 1;
+      const targetPrevMs = tSec * 1000 - 24 * HOUR_MS;
+      while (oiPrev + 1 < oiRows.length && oiRows[oiPrev + 1].time <= targetPrevMs) oiPrev += 1;
+
+      if (tSec < fromSec) continue;
+
+      const fRow = fi >= 0 && (tSec - Math.floor(fundingRows[fi].time / 1000)) <= STALE_SEC ? fundingRows[fi] : null;
+      const oRow = oi >= 0 && (tSec - Math.floor(oiRows[oi].time / 1000)) <= STALE_SEC ? oiRows[oi] : null;
+      const lRow = li >= 0 && (tSec - Math.floor(lsRows[li].time / 1000)) <= STALE_SEC ? lsRows[li] : null;
+
+      const fundingRate = fRow ? Number(fRow.fundingRate.toFixed(7)) : null;
+      const fundingApr = fRow ? Number((fRow.fundingRate * 24 * 365 * 100).toFixed(2)) : null;
+      const basisBps = fRow && Number.isFinite(fRow.premium) ? Number((fRow.premium * 10000).toFixed(2)) : null;
+      const oiUsd = oRow ? Math.round(oRow.val) : null;
+      let oiChangePct: number | null = null;
+      if (oRow && oiPrev >= 0 && oiRows[oiPrev].val > 0) {
+        const agePrevSec = tSec - Math.floor(oiRows[oiPrev].time / 1000);
+        if (agePrevSec >= 12 * 3600 && agePrevSec <= 72 * 3600) {
+          oiChangePct = Number((((oRow.val - oiRows[oiPrev].val) / oiRows[oiPrev].val) * 100).toFixed(2));
+        }
+      }
+      const topTraderRatio = lRow ? Number(lRow.val.toFixed(3)) : null;
+
+      // Composite directional Smart Money bias in [-1, +1] computed strictly from point-in-time metrics
+      let bias = 0;
+      if (fundingApr !== null) {
+        if (fundingApr <= -15) bias += 0.55;
+        else if (fundingApr <= -5) bias += 0.35;
+        else if (fundingApr >= 60) bias -= 0.60;
+        else if (fundingApr >= 30) bias -= 0.40;
+        else if (fundingApr >= 18) bias -= 0.15;
+        else if (fundingApr >= -5 && fundingApr <= 12) bias += 0.10;
+      }
+      if (topTraderRatio !== null) {
+        if (topTraderRatio >= 1.65) bias += 0.35;
+        else if (topTraderRatio >= 1.30) bias += 0.22;
+        else if (topTraderRatio <= 0.78) bias -= 0.35;
+        else if (topTraderRatio <= 0.92) bias -= 0.22;
+      }
+      if (oiChangePct !== null) {
+        if (oiChangePct >= 2.0) bias += bias >= 0 ? 0.15 : -0.10;
+        else if (oiChangePct <= -4.0) bias -= 0.12;
+      }
+      const smBias = Number(Math.max(-1, Math.min(1, bias)).toFixed(3));
+
+      points.push({
+        time: tSec,
+        fundingRate,
+        fundingApr,
+        basisBps,
+        oiUsd,
+        oiChangePct,
+        topTraderRatio,
+        smBias,
+      });
+    }
+
+    return {
+      coin,
+      supported: points.length > 0,
+      sources,
+      fromSec,
+      toSec,
+      points,
+    };
+  }
+
+  private async fetchHlFundingRange(
+    coin: string,
+    fromMs: number,
+    toMs: number,
+  ): Promise<Array<{ time: number; fundingRate: number; premium: number }>> {
+    const chunkMs = 20 * DAY_MS; // ~480 hourly points per chunk (< 500 HL limit)
+    const windows: Array<{ start: number; end: number }> = [];
+    for (let s = fromMs; s < toMs && windows.length < 9; s += chunkMs) {
+      windows.push({ start: s, end: Math.min(toMs, s + chunkMs) });
+    }
+    const pages = await Promise.all(
+      windows.map((w) =>
+        fetchJson<HlFundingRow[]>(this.fetchImpl, 'https://api.hyperliquid.xyz/info', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'fundingHistory',
+            coin,
+            startTime: w.start,
+            endTime: w.end,
+          }),
+        }),
+      ),
+    );
+    const byTime = new Map<number, { time: number; fundingRate: number; premium: number }>();
+    for (const page of pages) {
+      if (!Array.isArray(page)) continue;
+      for (const r of page) {
+        const t = Number(r.time);
+        const fr = Number(r.fundingRate);
+        const prem = Number(r.premium);
+        if (!Number.isFinite(t) || t > toMs || !Number.isFinite(fr)) continue;
+        byTime.set(t, { time: t, fundingRate: fr, premium: Number.isFinite(prem) ? prem : NaN });
+      }
+    }
+    return [...byTime.values()].sort((a, b) => a.time - b.time);
+  }
+
+  private async fetchOkxRange(
+    coin: string,
+    endpoint: 'open-interest-history' | 'long-short-account-ratio-contract-top-trader',
+    fromMs: number,
+    toMs: number,
+    extractVal: (row: string[]) => number,
+  ): Promise<Array<{ time: number; val: number }>> {
+    const instId = encodeURIComponent(`${coin}-USDT-SWAP`);
+    const baseUrl = `https://www.okx.com/api/v5/rubik/stat/contracts/${endpoint}?instId=${instId}`;
+    const byTime = new Map<number, number>();
+    const addRows = (raw: OkxResponse | null) => {
+      if (!raw || raw.code !== '0' || !Array.isArray(raw.data)) return 0;
+      let oldest = Infinity;
+      for (const row of raw.data) {
+        const t = Number(row[0]);
+        const val = extractVal(row);
+        if (!Number.isFinite(t) || t > toMs || !Number.isFinite(val) || val <= 0) continue;
+        byTime.set(t, val);
+        if (t < oldest) oldest = t;
+      }
+      return oldest;
+    };
+
+    const spanMs = toMs - fromMs;
+    const dailyTask = spanMs > 20 * DAY_MS
+      ? fetchJson<OkxResponse>(this.fetchImpl, `${baseUrl}&period=1D&end=${toMs}&limit=100`).then(addRows)
+      : Promise.resolve(Infinity);
+
+    // Fetch up to 8 hourly pages backwards from toMs (covers up to ~33 days of 1H data)
+    const hourlyTask = (async () => {
+      let cursorEnd = toMs;
+      for (let page = 0; page < 8; page += 1) {
+        const res = await fetchJson<OkxResponse>(
+          this.fetchImpl,
+          `${baseUrl}&period=1H&end=${cursorEnd}&limit=100`,
+        );
+        const oldest = addRows(res);
+        if (!Number.isFinite(oldest) || oldest <= fromMs || oldest >= cursorEnd) break;
+        cursorEnd = oldest - 1;
+      }
+    })();
+
+    await Promise.all([dailyTask, hourlyTask]);
+    return [...byTime.entries()]
+      .map(([time, val]) => ({ time, val }))
+      .sort((a, b) => a.time - b.time);
   }
 }

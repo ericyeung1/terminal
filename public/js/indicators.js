@@ -4,6 +4,7 @@
 
 import { withAlpha } from './util.js';
 import { t } from './i18n.js';
+import { usEasternDateKey, usEasternMinutesOfDay } from './market-sessions.js';
 
 const isNum = Number.isFinite;
 const DAY = 86400;
@@ -94,14 +95,19 @@ export function sum(src, len) {
   return out;
 }
 
-export function stdev(src, len) {
+export function stdev(src, len, ddof = 0) {
   const out = nanArray(src.length);
+  const d = Number.isInteger(ddof) && ddof >= 0 ? ddof : 0;
+  if (!(len > d)) return out;
   let s = 0, sq = 0, bad = 0;
   for (let i = 0; i < src.length; i++) {
     const v = src[i];
     if (isNum(v)) { s += v; sq += v * v; } else bad++;
     if (i >= len) { const o = src[i - len]; if (isNum(o)) { s -= o; sq -= o * o; } else bad--; }
-    if (i >= len - 1 && !bad) out[i] = Math.sqrt(Math.max(sq / len - (s / len) ** 2, 0));
+    if (i >= len - 1 && !bad) {
+      const variance = d === 0 ? (sq / len - (s / len) ** 2) : ((sq - (s * s) / len) / (len - d));
+      out[i] = Math.sqrt(Math.max(variance, 0));
+    }
   }
   return out;
 }
@@ -228,8 +234,8 @@ export function macd(src, fast = 12, slow = 26, signal = 9) {
   return { macd: m, signal: sig, hist: m.map((v, i) => v - sig[i]) };
 }
 
-export function bb(src, len = 20, mult = 2) {
-  const basis = sma(src, len), dev = stdev(src, len);
+export function bb(src, len = 20, mult = 2, ddof = 0) {
+  const basis = sma(src, len), dev = stdev(src, len, ddof);
   return { basis, upper: basis.map((b, i) => b + mult * dev[i]), lower: basis.map((b, i) => b - mult * dev[i]) };
 }
 
@@ -333,15 +339,40 @@ export function supertrend(bars, factor = 3, len = 10) {
   return { value, direction };
 }
 
-/** VWAP that restarts every day (bar times are in exchange/local time). */
-export function vwap(bars) {
+/**
+ * VWAP that restarts per trading day / session.
+ * Without options: resets on `Math.floor(b.time / 86400)` (chart display time, backwards-compatible).
+ * With options `{ anchor, tzOffset, session }`:
+ *  - `anchor: 'utc_day'` (or `anchor: 'D'` with `session: '24x7'`): resets at 00:00 UTC.
+ *  - `anchor: 'et_day' | 'D' | 'session'`: resets on America/New_York calendar day (DST-aware).
+ *  - `anchor: 'rth'`: resets at 09:30 America/New_York each trading day.
+ */
+export function vwap(bars, opts = null) {
   const out = nanArray(bars.length);
-  let day = null, pv = 0, vol = 0;
+  const anchor = opts && typeof opts === 'object' ? String(opts.anchor || 'D') : null;
+  const tzOffset = opts && Number.isFinite(opts.tzOffset) ? opts.tzOffset : 0;
+  const session = opts && typeof opts === 'object' ? String(opts.session || '') : '';
+  let bucket = null, pv = 0, vol = 0;
   bars.forEach((b, i) => {
-    const d = Math.floor(b.time / DAY);
-    if (d !== day) { day = d; pv = 0; vol = 0; }
+    let nextBucket;
+    if (!anchor) {
+      nextBucket = Math.floor(b.time / DAY);
+    } else {
+      const utcSec = isNum(b.utcTime) ? b.utcTime : (b.time - tzOffset);
+      if (anchor === 'utc_day' || (anchor === 'D' && session === '24x7')) {
+        nextBucket = Math.floor(utcSec / DAY);
+      } else if (anchor === 'rth') {
+        const dKey = usEasternDateKey(utcSec);
+        const mins = usEasternMinutesOfDay(utcSec);
+        nextBucket = `${dKey}:${mins != null && mins >= 570 ? 'rth' : 'pre'}`;
+      } else {
+        nextBucket = usEasternDateKey(utcSec);
+      }
+    }
+    if (nextBucket !== bucket) { bucket = nextBucket; pv = 0; vol = 0; }
     const tp = (b.high + b.low + b.close) / 3;
-    pv += tp * b.volume; vol += b.volume;
+    const v = isNum(b.volume) ? b.volume : 0;
+    pv += tp * v; vol += v;
     out[i] = vol > 0 ? pv / vol : tp;
   });
   return out;
@@ -1706,6 +1737,18 @@ export const INDICATORS = {
       { key: 'signal', title: t('ind.plot.signal'), color: '#FF6D00' },
     ],
     calc: (bars, p) => vwmacd(bars, p.fast, p.slow, p.signal),
+  },
+  vpvr: {
+    name: 'Volume Profile (Visible Range)', short: 'VPVR',
+    description: 'Horizontal volume histogram across visible price levels with Point of Control (POC) and Value Area (VAH/VAL).',
+    category: 'Volume', overlay: true, vpvr: true,
+    params: [
+      P('rows', 'Price rows', 24, 8, 64, 1),
+      P('vaPct', 'Value Area %', 70, 50, 95, 5),
+      P('widthPct', 'Profile width %', 24, 10, 45, 2),
+    ],
+    plots: [],
+    calc: () => ({}),
   },
 
   // --- Volatility ----------------------------------------------------------------------

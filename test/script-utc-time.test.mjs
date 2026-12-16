@@ -55,7 +55,7 @@ const method = (file, name, end, env) => {
 const scriptStore = { get: () => ({ code: 'plot(time_utc)', name: 'UTC' }) };
 let call;
 const engine = () => ({ run: (...args) => { call = args; return Promise.resolve({ plots: [], markers: [], inputs: [], logs: [], meta: {}, ms: 0 }); } });
-const env = { engine, scriptStore, canRunCommunity: () => true, t: k => k, SCRIPT_MIN_MS: 0, strategyNeedsBenchmark: () => false };
+const env = { engine, scriptStore, canRunCommunity: () => true, t: k => k, SCRIPT_MIN_MS: 0, strategyNeedsBenchmark: () => false, strategyNeedsSmartMoney: () => false };
 const bars = [{ time: 28800, open: 1, high: 1, low: 1, close: 1, volume: 1 }];
 const entry = { inst: { id: 'i', scriptId: 's', params: {} } };
 const view = { bars, meta: { tzOffset: 28800 }, state: { symbol: 'BTC' }, tf: { sec: 60 }, live: new Map([['i', entry]]), applyScriptResult() {} };
@@ -65,13 +65,19 @@ await Promise.resolve(); await Promise.resolve();
 check('ordinary chart run forwards its bars and metadata', () => {
   assert.equal(call[1], bars); assert.equal(call[3].tzOffset, 28800);
 });
+const backtest = method('public/js/chart-view.js', 'backtestBars', '\n  // --- rebuild', env);
+await backtest.call(view, 'i', bars, { meta: { tzOffset: -14400 } });
+const callWithMeta = call;
+await backtest.call(view, 'i', bars);
+const callWithoutMeta = call;
 check('external range bars use their metadata, never the current chart offset', () => {
-  const backtest = method('public/js/chart-view.js', 'backtestBars', '\n  // --- rebuild', env);
-  backtest.call(view, 'i', bars, { meta: { tzOffset: -14400 } });
-  assert.equal(call[3].tzOffset, -14400); assert.equal(call[3].noPlots, true);
-  backtest.call(view, 'i', bars); assert.equal(call[3].tzOffset, undefined);
+  assert.equal(callWithMeta[3].tzOffset, -14400); assert.equal(callWithMeta[3].noPlots, true);
+  assert.equal(callWithoutMeta[3].tzOffset, undefined);
 });
-const compile = method('public/js/script-editor.js', 'compile', '\n  async save(', { engine, sampleBars: () => bars, t: k => k });
+const compile = method('public/js/script-editor.js', 'compile', '\n  async save(', {
+  engine, sampleBars: () => bars, t: k => k,
+  detectScriptFormat: () => 'js', isStrategyCode: () => false,
+});
 for (const active of [view, { ...view, bars: [] }, null]) {
   await compile.call({ getView: () => active, text: { value: '' }, print() {}, current: 's' });
   check(`editor preview ${active?.bars?.length ? 'chart' : 'sample'} metadata`, () => assert.equal(call[3].tzOffset, active?.bars?.length ? 28800 : 0));
@@ -189,9 +195,12 @@ await runRange.call(tester);
 check('range tester forwards fresh feed metadata', () => { assert.equal(call[2].meta.tzOffset, -14400); assert.equal(loads, 1); });
 await runRange.call(tester);
 check('range cache retains bars metadata on rerun', () => { assert.equal(call[2].meta.tzOffset, -14400); assert.equal(loads, 1); });
-const tick = method('public/js/chart-view.js', 'applyTick', '\n  /** Official bars', {});
+const tick = method('public/js/chart-view.js', 'applyTick', '\n  /** Official bars', {
+  isUsSessionSymbol: () => false,
+  isUsRthNow: () => false,
+});
 check('live tick UTC is retained at the actual new bar bucket', () => {
-  const v = { bars: [{ ...bars[0], time: 100 }], tf: { sec: 60 }, meta: { tzOffset: 28800 }, bucketFor: () => 160, markDirty() {} };
+  const v = { bars: [{ ...bars[0], time: 100 }], tf: { sec: 60 }, state: { symbol: 'BTC' }, meta: { tzOffset: 28800 }, bucketFor: () => 160, markDirty() {} };
   tick.call(v, { time: 170, utcTime: 1000, price: 2 });
   assert.equal(v.bars[1].time, 160); assert.equal(v.bars[1].utcTime, 990);
 });

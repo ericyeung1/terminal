@@ -50,6 +50,21 @@ export function usEasternMinutesOfDay(unixSec) {
 }
 
 /**
+ * Returns an integer day key (UTC-shifted to America/New_York, DST-aware) for a Unix timestamp in seconds.
+ * Two timestamps on the same America/New_York calendar date return the exact same integer.
+ */
+export function usEasternDateKey(unixSec) {
+  const t = Number(unixSec);
+  if (!Number.isFinite(t)) return null;
+  // Ensure hour-bucket offset is populated
+  usEasternMinutesOfDay(t);
+  const hourBucket = Math.floor(t / 3600);
+  const offsetMin = _etOffsetByHour.get(hourBucket) ?? -300;
+  return Math.floor((t + offsetMin * 60) / 86400);
+}
+
+
+/**
  * Classifies a Unix timestamp (seconds) into TradingView's four US equity sessions:
  *  - 'pre'       : 04:00 – 09:30 ET (Pre-market)
  *  - 'rth'       : 09:30 – 16:00 ET (Regular trading hours)

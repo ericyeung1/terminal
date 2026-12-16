@@ -14,6 +14,7 @@ export const TOOLS_MENU_ACTION_IDS = Object.freeze([
   'op-btn',
   'st-btn',
   'rp-top-reports',
+  'journal-btn',
 ]);
 
 /** All chart actions and market tools that a user can star/pin onto the bar. */
@@ -37,8 +38,6 @@ export const PINNABLE_ACTION_IDS = Object.freeze([
   'shot-btn',
   'fg-btn',
   'settings-btn',
-  'appearance-btn',
-  'theme-btn',
   'ai-btn',
   'pop-btn',
   'wl-btn',

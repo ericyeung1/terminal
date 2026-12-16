@@ -106,17 +106,10 @@
     <button id="log-btn" class="tb-btn" title="Logarithmic price scale" data-i18n-title="app.hdr.logTip" data-i18n="app.hdr.log">Log</button>
     <button id="moomoo-status-badge" class="tb-btn moomoo-badge" title="Moomoo OAuth connection status" aria-label="Moomoo OAuth connection status" hidden>
       <span class="moomoo-dot" aria-hidden="true"></span>
-      <span>Moomoo</span>
+      <span>M</span>
     </button>
-    <button id="settings-btn" class="tb-btn icon" title="Data sources, language &amp; settings" aria-label="Data sources, language &amp; settings" data-i18n-title="app.hdr.settings" data-i18n-aria-label="app.hdr.settings">
+    <button id="settings-btn" class="tb-btn icon" title="Settings, theme &amp; data sources" aria-label="Settings, theme &amp; data sources" data-i18n-title="app.hdr.settings" data-i18n-aria-label="app.hdr.settings">
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.3 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1L11 21h4l.3-2.9a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
-    </button>
-    <button id="appearance-btn" class="tb-btn icon" title="Theme and colors" aria-label="Theme and colors" data-i18n-title="theme.title" data-i18n-aria-label="theme.title">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a5 5 0 0 0 5-5c0-4-4-7.2-9-7.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="7.5" cy="11" r="1.3" fill="currentColor"/><circle cx="10.5" cy="7" r="1.3" fill="currentColor"/><circle cx="15" cy="7.5" r="1.3" fill="currentColor"/></svg>
-    </button>
-    <button id="theme-btn" class="tb-btn icon" title="Light / dark theme" aria-label="Toggle light or dark theme" data-i18n-title="app.hdr.themeTip" data-i18n-aria-label="app.hdr.themeAria">
-      <svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
-      <svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
     </button>
     <button id="pop-btn" class="tb-btn icon" title="Open this chart in a new window" aria-label="Open this chart in a new window" data-i18n-title="app.hdr.popout" data-i18n-aria-label="app.hdr.popout">
       <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -147,6 +140,8 @@
         <select id="ed-scripts" class="select ed-select" aria-label="Open a saved script" data-i18n-aria-label="app.ed.open"></select>
         <input id="ed-name" class="ed-name" placeholder="Script name" maxlength="60" aria-label="Script name" data-i18n-placeholder="app.ed.name" data-i18n-aria-label="app.ed.name">
         <button id="ed-new" class="tb-btn" data-i18n="app.ed.new">New ▾</button>
+        <span id="ed-fmt" class="muted" style="font-size:11px;font-weight:600;padding:2px 6px;border:1px solid var(--border);border-radius:4px;" title="Detected script format">YAML</span>
+        <button id="ed-convert" class="tb-btn" hidden title="Convert strategy between YAML and JSON">To JSON</button>
         <button id="ed-save" class="tb-btn" title="Save (Ctrl+S)" data-i18n-title="app.ed.saveTip" data-i18n="common.save">Save</button>
         <button id="ed-add" class="btn-primary" title="Save and add to the active chart (Ctrl+Enter)" data-i18n-title="app.ed.addTip" data-i18n="app.ed.add">Add to chart</button>
         <button id="ed-delete" class="tb-btn" title="Delete this script" data-i18n-title="app.ed.deleteTip" data-i18n="common.delete">Delete</button>
@@ -300,6 +295,7 @@
           <button data-tr-tab="account" data-i18n="app.tr.account">Account</button>
         </div>
         <span class="spacer"></span>
+        <button id="tr-journal-btn" class="tb-btn" type="button" title="Open Trade Journal &amp; Monthly P&amp;L Calendar">Journal</button>
         <button id="tr-close" class="tb-btn icon" title="Close" aria-label="Close" data-i18n-title="common.close" data-i18n-aria-label="common.close">×</button>
       </div>
       <div class="tr-body">
@@ -325,12 +321,15 @@
       <div class="ed-bar">
         <span class="ed-title" data-i18n="app.st.title">Strategy tester</span>
         <select id="st-select" class="select ed-select" aria-label="Strategy" title="Switch between the strategies on this chart" data-i18n-aria-label="app.st.strategy" data-i18n-title="app.st.switchTip"></select>
-        <button id="st-add" class="tb-btn st-add" title="Add a strategy to this chart" data-i18n-title="app.st.addTip"><span aria-hidden="true">+</span> <span data-i18n="app.st.add">Strategy</span></button>
+        <button id="st-add" class="tb-btn st-add" title="Add a YAML/JSON strategy to this chart" data-i18n-title="app.st.addTip"><span aria-hidden="true">+</span> <span data-i18n="app.st.add">Strategy</span></button>
+        <button id="st-import" class="tb-btn" title="Create or edit a YAML/JSON strategy in the Script editor">YAML / JSON</button>
         <span id="st-symbol" class="muted st-symbol"></span>
         <div class="st-tabs" role="tablist">
           <button data-st-tab="overview" class="on" data-i18n="app.st.overview">Overview</button>
           <button data-st-tab="performance" data-i18n="app.st.performance">Performance</button>
           <button data-st-tab="trades" data-i18n="app.st.trades">List of trades</button>
+          <button data-st-tab="scanner">Watchlist scan</button>
+          <button data-st-tab="optimizer">Optimizer</button>
           <button data-st-tab="properties" data-i18n="app.st.properties">Properties</button>
         </div>
         <span class="spacer"></span>
@@ -349,17 +348,13 @@
     </div>
     <section class="side-panel" data-panel="watchlist">
       <div class="wl-head">
-        <div class="wl-filter-wrap">
-          <svg class="wl-filter-ico" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <input id="wl-filter" class="wl-filter" type="text" placeholder="Filter…" autocomplete="off" spellcheck="false" aria-label="Filter watchlist">
-          <button type="button" id="wl-filter-clear" class="wl-filter-clear" title="Clear filter" aria-label="Clear filter" hidden>×</button>
-        </div>
+        <button type="button" id="wl-add" class="wl-add-bar" title="Add symbol" aria-label="Add symbol" data-i18n-title="app.wl.add" data-i18n-aria-label="app.wl.add">
+          <svg class="wl-add-bar-ico" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+          <span data-i18n="app.wl.add">Add symbol</span>
+        </button>
         <div class="wl-head-actions">
           <button id="wl-sec-add" class="tb-btn icon" title="Add section" aria-label="Add section" data-i18n-title="app.wl.addSection" data-i18n-aria-label="app.wl.addSection">
             <svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 7h10M4 12h7M4 17h7M17 13v8M13 17h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          </button>
-          <button id="wl-add" class="tb-btn icon" title="Add symbol" aria-label="Add symbol" data-i18n-title="app.wl.add" data-i18n-aria-label="app.wl.add">
-            <svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
           </button>
           <button id="wl-cfg-btn" class="tb-btn icon wl-col-cfg" title="Columns, width &amp; density" aria-label="Watchlist columns, width and density">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -529,11 +524,35 @@
       <form id="alert-form" class="form">
         <label><span data-i18n="common.symbol">Symbol</span><button type="button" id="al-symbol" class="field-btn"></button></label>
         <label><span data-i18n="alert.condition">Condition</span>
-          <select id="al-cond" class="field"><option value="cross" data-i18n="alert.cond.cross">Crossing</option><option value="up" data-i18n="alert.cond.up">Crossing up</option><option value="down" data-i18n="alert.cond.down">Crossing down</option></select>
+          <select id="al-cond" class="field">
+            <optgroup label="Price">
+              <option value="cross" data-i18n="alert.cond.cross">Crossing</option>
+              <option value="up" data-i18n="alert.cond.up">Crossing up</option>
+              <option value="down" data-i18n="alert.cond.down">Crossing down</option>
+            </optgroup>
+            <optgroup label="Strategy Signal">
+              <option value="strat_any">Strategy signal (Long / Short)</option>
+              <option value="strat_long">Strategy Long entry</option>
+              <option value="strat_short">Strategy Short entry</option>
+            </optgroup>
+            <optgroup label="Indicators">
+              <option value="rsi_overbought">RSI(14) crossing above</option>
+              <option value="rsi_oversold">RSI(14) crossing below</option>
+              <option value="ema_cross_up">EMA 9/21 bullish cross</option>
+              <option value="ema_cross_down">EMA 9/21 bearish cross</option>
+            </optgroup>
+          </select>
         </label>
-        <label><span data-i18n="common.price">Price</span><input id="al-price" class="field" type="number" step="any" required></label>
+        <label id="al-price-row"><span id="al-price-label" data-i18n="common.price">Price</span><input id="al-price" class="field" type="number" step="any" required></label>
         <label><span data-i18n="alert.message">Message</span><input id="al-msg" class="field" placeholder="Optional note" data-i18n-placeholder="alert.notePh" maxlength="120"></label>
-        <fieldset class="alert-line-fields">
+        <label class="set-check"><input id="al-recurring" type="checkbox"><span>Keep alert active (notify on each new bar signal)</span></label>
+        <label class="set-check"><input id="al-webhook-on" type="checkbox"><span>Send webhook notification (Discord, Slack, Telegram, or HTTPS JSON)</span></label>
+        <div id="al-webhook-row" class="al-webhook-row" hidden>
+          <input id="al-webhook-url" class="field" type="url" placeholder="https://discord.com/api/webhooks/..." autocomplete="off" spellcheck="false">
+          <button type="button" id="al-webhook-test" class="btn-ghost">Test</button>
+        </div>
+        <p id="al-webhook-status" class="form-note" hidden></p>
+        <fieldset id="al-line-fieldset" class="alert-line-fields">
           <legend data-i18n="alert.lineSettings">Price line settings</legend>
           <label><span data-i18n="alert.lineVisible">Show price line</span><input id="al-line-visible" type="checkbox" checked></label>
           <label><span data-i18n="alert.lineColor">Line color</span><input id="al-line-color" class="field" type="color" value="#ff9800"></label>
@@ -594,31 +613,39 @@
     </div>
   </div>
 
-  <div id="appearance-modal" class="modal" hidden>
-    <div class="modal-card appear-card" role="dialog" aria-label="Theme and colors" data-i18n-aria-label="theme.title">
-      <div class="modal-head"><span data-i18n="theme.title">Theme and colors</span><button class="close" aria-label="Close" data-i18n-aria-label="common.close">×</button></div>
-      <div class="appear-body">
-        <div class="appear-presets" id="appear-presets"></div>
-        <div class="appear-mode">
-          <span id="appear-mode-label"></span>
-          <button type="button" id="appear-mode-switch" class="btn-ghost"></button>
-        </div>
-        <div id="appear-fields" class="appear-fields"></div>
-        <div class="pop-actions">
-          <button type="button" id="appear-reset" class="btn-ghost" data-i18n="theme.resetPreset">Reset to preset</button>
-          <button type="button" class="btn-primary appear-done" data-i18n="common.done">Done</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <div id="settings-modal" class="modal" hidden>
-    <div class="modal-card settings-card" role="dialog" aria-label="Data sources" data-i18n-aria-label="app.set.title">
-      <div class="modal-head"><span data-i18n="app.set.title">Data sources</span><button class="close" aria-label="Close" data-i18n-aria-label="common.close">×</button></div>
+    <div class="modal-card settings-card" role="dialog" aria-label="Settings" data-i18n-aria-label="app.set.title">
+      <div class="modal-head"><span data-i18n="app.set.title">Settings</span><button class="close" aria-label="Close" data-i18n-aria-label="common.close">×</button></div>
       <form id="settings-form" class="form">
         <label><span data-i18n="app.set.language">Language</span><select id="set-lang" class="field"></select></label>
         <label class="set-check"><input type="checkbox" id="set-fg" checked><span>Show CNN Fear &amp; Greed Index on top bar</span></label>
-                <div id="set-mode" class="set-mode"></div>
+        <label class="set-check"><input type="checkbox" id="set-events" checked><span>Show on-chart Earnings (E) &amp; Macro (M) event badges</span></label>
+        <div id="set-appearance" class="set-appearance">
+          <div class="set-sec" data-i18n="theme.title">Theme and colors</div>
+          <div class="set-theme-row">
+            <span class="set-row-label" data-i18n="app.hdr.themeTip">Light / dark theme</span>
+            <div class="set-theme-seg" role="group" aria-label="Light / dark theme" data-i18n-aria-label="app.hdr.themeAria">
+              <button type="button" class="set-theme-opt" data-theme-pick="light" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+                <span data-i18n="theme.mode.light">Light</span>
+              </button>
+              <button type="button" class="set-theme-opt" data-theme-pick="dark" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>
+                <span data-i18n="theme.mode.dark">Dark</span>
+              </button>
+            </div>
+          </div>
+          <div class="appear-presets" id="appear-presets"></div>
+          <details class="set-adv set-colors-details" id="set-colors-details">
+            <summary><span class="set-colors-title">Customize colors</span><span id="appear-mode-label" class="set-colors-sub"></span></summary>
+            <div id="appear-fields" class="appear-fields"></div>
+            <div class="set-colors-actions">
+              <button type="button" id="appear-reset" class="btn-ghost" data-i18n="theme.resetPreset">Reset to preset</button>
+            </div>
+          </details>
+        </div>
+        <div class="set-sec">Data sources</div>
+        <div id="set-mode" class="set-mode"></div>
         
         <!-- Moomoo OAuth 2.1 Data Source -->
         <div id="set-moomoo-oauth-box" class="set-conn-box" style="margin: 12px 0; padding: 10px; background: var(--panel-2); border-radius: var(--radius); border: 1px solid var(--border);">
@@ -674,9 +701,114 @@
           <p class="form-note" data-i18n-html="app.set.serverNote">Anyone can run the optional server (<code>npm start</code>) for keyless Yahoo data, screeners and live US lists.
             Leave this empty to use the server of the site you're on, if it has one.</p>
         </details>
+        <div id="set-backup" class="set-backup">
+          <div class="set-sec">Workspace backup &amp; restore</div>
+          <p class="form-note">Export or restore all watchlists, drawings, layouts, custom scripts, alerts, paper account, trade journal, and theme settings as a single JSON file.</p>
+          <div class="set-backup-row">
+            <button type="button" id="set-backup-export" class="btn-ghost">Export backup (.json)</button>
+            <select id="set-backup-mode" class="field set-backup-mode" aria-label="Restore mode">
+              <option value="merge">Merge with current</option>
+              <option value="replace">Replace workspace</option>
+            </select>
+            <button type="button" id="set-backup-import" class="btn-ghost">Import backup</button>
+            <input type="file" id="set-backup-file" accept=".json,application/json" hidden>
+          </div>
+          <p id="set-backup-status" class="form-note" hidden></p>
+        </div>
         <p id="set-status" class="form-note set-status"></p>
         <div class="pop-actions"><button type="button" id="set-test" class="btn-ghost" data-i18n="app.set.testKey" hidden>Test key</button><button type="submit" class="btn-primary" data-i18n="common.save">Save</button></div>
       </form>
+    </div>
+  </div>
+
+  <div id="journal-modal" class="modal" hidden>
+    <div class="modal-card journal-card" role="dialog" aria-label="Trade Journal and Monthly P&amp;L Calendar">
+      <div class="modal-head">
+        <span>Trade Journal</span>
+        <div class="st-tabs jn-tabs" role="tablist">
+          <button type="button" data-jn-tab="calendar" class="on">Calendar &amp; Log</button>
+          <button type="button" data-jn-tab="analytics">Setup Analytics</button>
+        </div>
+        <button type="button" class="close" data-jn-close aria-label="Close">×</button>
+      </div>
+      <div class="jn-shell">
+        <div id="jn-stats" class="jn-stats"></div>
+        <div class="jn-toolbar">
+          <button type="button" class="btn-primary" data-jn-act="new">+ Log Trade</button>
+          <button type="button" class="tb-btn" data-jn-act="import-paper">Import Paper History</button>
+          <button type="button" class="tb-btn" data-jn-act="export-csv">Export CSV</button>
+          <span class="spacer"></span>
+          <input id="jn-filter-q" class="field jn-search" type="search" placeholder="Filter symbol or notes…" aria-label="Filter journal">
+          <select id="jn-filter-setup" class="select" aria-label="Filter by setup">
+            <option value="">All setups</option>
+            <option value="Breakout">Breakout</option>
+            <option value="Pullback">Pullback</option>
+            <option value="Trend Follow">Trend Follow</option>
+            <option value="Mean Reversion">Mean Reversion</option>
+            <option value="Squeeze">Squeeze</option>
+            <option value="Earnings / News">Earnings / News</option>
+            <option value="Scalp">Scalp</option>
+            <option value="Other">Other</option>
+          </select>
+          <select id="jn-filter-emotion" class="select" aria-label="Filter by emotion">
+            <option value="">All states</option>
+            <option value="Disciplined">Disciplined</option>
+            <option value="Confident">Confident</option>
+            <option value="FOMO">FOMO</option>
+            <option value="Hesitant">Hesitant</option>
+            <option value="Impatient">Impatient</option>
+            <option value="Revenge">Revenge</option>
+            <option value="Overconfident">Overconfident</option>
+          </select>
+        </div>
+        <div id="jn-form-wrap" class="jn-form-wrap" hidden>
+          <form id="jn-form" class="jn-form">
+            <label><span>Symbol</span><input name="symbol" class="field" required maxlength="32" placeholder="NVDA"></label>
+            <label><span>Side</span><select name="side" class="field"><option value="long">Long</option><option value="short">Short</option></select></label>
+            <label><span>Date</span><input name="date" class="field" type="date" required></label>
+            <label><span>Qty</span><input name="qty" class="field" type="number" step="any" min="0"></label>
+            <label><span>Entry</span><input name="entry" class="field" type="number" step="any"></label>
+            <label><span>Exit</span><input name="exit" class="field" type="number" step="any"></label>
+            <label><span>Net P&amp;L ($)</span><input name="pnl" class="field" type="number" step="any" placeholder="Auto if entry/exit/qty set"></label>
+            <label><span>Initial Risk ($)</span><input name="risk" class="field" type="number" step="any" min="0" placeholder="For R-multiple"></label>
+            <label><span>Setup</span><select name="setup" class="field">
+              <option value="">—</option>
+              <option value="Breakout">Breakout</option>
+              <option value="Pullback">Pullback</option>
+              <option value="Trend Follow">Trend Follow</option>
+              <option value="Mean Reversion">Mean Reversion</option>
+              <option value="Squeeze">Squeeze</option>
+              <option value="Earnings / News">Earnings / News</option>
+              <option value="Scalp">Scalp</option>
+              <option value="Other">Other</option>
+            </select></label>
+            <label><span>Emotion / State</span><select name="emotion" class="field">
+              <option value="">—</option>
+              <option value="Disciplined">Disciplined</option>
+              <option value="Confident">Confident</option>
+              <option value="FOMO">FOMO</option>
+              <option value="Hesitant">Hesitant</option>
+              <option value="Impatient">Impatient</option>
+              <option value="Revenge">Revenge</option>
+              <option value="Overconfident">Overconfident</option>
+            </select></label>
+            <label class="jn-notes-field"><span>Notes &amp; lessons</span><textarea name="notes" class="field" rows="2" maxlength="2000" placeholder="What worked, what broke the plan?"></textarea></label>
+            <div class="jn-form-foot">
+              <button type="button" class="tb-btn" data-jn-act="snap">Attach active chart snapshot</button>
+              <img id="jn-snap-preview" class="jn-snap-preview" alt="Chart snapshot preview" hidden>
+              <button type="button" id="jn-snap-clear" class="tb-btn" data-jn-act="snap-clear" hidden>Remove snapshot</button>
+              <span class="spacer"></span>
+              <button type="button" class="btn-ghost" data-jn-act="cancel-form">Cancel</button>
+              <button type="submit" class="btn-primary">Save trade</button>
+            </div>
+          </form>
+        </div>
+        <div id="jn-body" class="jn-body"></div>
+      </div>
+      <div id="jn-lightbox" class="jn-lightbox" hidden>
+        <button type="button" class="btn-ghost jn-lb-close" data-jn-act="close-lightbox">Close ×</button>
+        <img id="jn-lightbox-img" alt="Trade chart snapshot">
+      </div>
     </div>
   </div>
 
@@ -714,6 +846,10 @@
     <button id="rp-top-reports" class="more-item hide-popout" role="menuitem" title="Saved Bar Replay Session Reports">
       <span class="more-icon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 4h7l4 4v12H7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 4v4h4M10 12h5M10 16h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
       <span>Replay reports</span>
+    </button>
+    <button id="journal-btn" class="more-item hide-popout" role="menuitem" title="Trade Journal &amp; Monthly P&amp;L Calendar">
+      <span class="more-icon"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 3v4M16 3v4M4 10h16M8 14h3M13 14h3M8 17h3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+      <span>Trade journal</span>
     </button>
   </div>
   <div id="more-menu" class="menu" role="menu" hidden></div>

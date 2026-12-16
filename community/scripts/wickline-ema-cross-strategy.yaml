@@ -1,0 +1,63 @@
+# EMA Cross Strategy (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Declarative YAML Backtest Strategy — goes long on fast EMA cross above slow EMA and short on cross below.
+name: EMA Cross (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  fastLength:
+    title: Fast EMA
+    default: 12
+    min: 1
+  slowLength:
+    title: Slow EMA
+    default: 26
+    min: 2
+  stopLoss:
+    title: Stop loss %
+    default: 3
+    min: 0
+    step: 0.5
+  takeProfit:
+    title: Take profit %
+    default: 6
+    min: 0
+    step: 0.5
+
+indicators:
+  fast:
+    fn: ema
+    source: close
+    length: $fastLength
+  slow:
+    fn: ema
+    source: close
+    length: $slowLength
+
+plots:
+  - series: fast
+    title: Fast EMA
+    color: "#00BCD4"
+  - series: slow
+    title: Slow EMA
+    color: "#FF9800"
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(fast, slow)
+  - id: Short
+    side: short
+    when: crossunder(fast, slow)
+
+exits:
+  - stopLoss: $stopLoss
+    takeProfit: $takeProfit

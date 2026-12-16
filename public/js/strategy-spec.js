@@ -27,8 +27,11 @@ export class SpecError extends Error {
 const JS_LEAD_RE = /^(?:\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*))*(?:strategy|indicator)\s*\(|\b(?:const|let|var|function|import|export)\s+/;
 const YAML_KEY_RE = /^(?:---\s*$|[A-Za-z_][\w-]*\s*:(?:\s|$))/m;
 const SPEC_TOP_KEYS = new Set([
+  'schema_version', 'id', 'description',
   'name', 'title', 'type', 'overlay', 'precision', 'shortName', 'version',
   'strategy', 'indicator', 'settings', 'capital', 'commission', 'slippage',
+  'execution', 'freq', 'session', 'fill_timing', 'fees_pct', 'slippage_pct',
+  'sl_stop', 'tp_stop', 'ts_stop', 'backtest_meta',
   'inputs', 'params', 'indicators', 'series', 'plots', 'hlines', 'fills',
   'markers', 'entries', 'closes', 'exits', 'rules',
   // ApexSwing Lab 6-section YAML/JSON top-level keys
@@ -73,6 +76,18 @@ export function detectScriptFormat(source) {
   return 'js';
 }
 
+/** True when a parsed strategy object declares Schema V2 (`schema_version: "2.0"`). */
+export function isSchemaV2Spec(obj) {
+  return Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && String(obj.schema_version ?? '') === '2.0');
+}
+
+/** Detects the strategy schema dialect: '2.0', 'apexswing', or '1.0'. */
+export function detectSchemaVersion(obj) {
+  if (isSchemaV2Spec(obj)) return '2.0';
+  if (isApexSwingSpec(obj)) return 'apexswing';
+  return '1.0';
+}
+
 /** True when code (JS, YAML, or JSON) defines a backtestable strategy rather than a plain indicator. */
 export function isStrategyCode(source) {
   const s = String(source ?? '');
@@ -82,13 +97,14 @@ export function isStrategyCode(source) {
   try {
     const obj = parseSpecDocument(s, fmt);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    if (isSchemaV2Spec(obj)) return true;
     if (isApexSwingSpec(obj)) return true;
     if (String(obj.type || '').toLowerCase() === 'indicator' && !obj.entries && !obj.rules && !obj.strategy) {
       return false;
     }
     return Boolean(obj.strategy || obj.entries || obj.rules || obj.exits || String(obj.type || '').toLowerCase() === 'strategy');
   } catch {
-    return /\b(?:strategy|strategy_id|entries|entry|exits|exit|rules|risk|costs|validation)\s*:|"(?:strategy|strategy_id|entries|entry|exits|exit|rules|risk|costs|validation)"\s*:/.test(s);
+    return /\b(?:schema_version|strategy|strategy_id|execution|entries|entry|exits|exit|rules|risk|costs|validation)\s*:|"(?:schema_version|strategy|strategy_id|execution|entries|entry|exits|exit|rules|risk|costs|validation)"\s*:/.test(s);
   }
 }
 
@@ -98,12 +114,111 @@ export function strategyNeedsBenchmark(source) {
   if (fmt === 'js') return false;
   try {
     const obj = parseSpecDocument(source, fmt);
-    if (!isApexSwingSpec(obj)) return false;
+    if (isSchemaV2Spec(obj) || !isApexSwingSpec(obj)) return false;
     const validated = validateApexSwingSpec(obj);
     return specNeedsBenchmark(validated);
   } catch {
     return /\b(?:market_above_sma|market_ema_uptrend|min_rs_rating)\b/.test(String(source || ''));
   }
+}
+
+const SMART_MONEY_ID_RE = /\b(?:funding_rate|funding_apr|perp_basis|open_interest|oi_change_pct|top_trader_ratio|smart_money_bias|smart_money_available|smart_money|sm_funding_apr|sm_oi_change|sm_top_ratio|sm_basis|sm_bias|sm_available)\b/;
+
+/** True when YAML/JSON code references historical Smart Money derivatives series. */
+export function strategyNeedsSmartMoney(source) {
+  const s = String(source ?? '');
+  const fmt = detectScriptFormat(s);
+  if (fmt === 'js') return false;
+  if (SMART_MONEY_ID_RE.test(s)) return true;
+  try {
+    const obj = parseSpecDocument(s, fmt);
+    if (!obj || typeof obj !== 'object') return false;
+    return Boolean(obj.smartMoney || obj.smart_money || obj.data?.smartMoney || obj.data?.smart_money);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Aligns point-in-time historical Smart Money points onto chart bars with strict zero-lookahead
+ * (`point.time <= barUtcTime`). Values older than 72 hours are treated as NaN (unavailable).
+ */
+export function alignSmartMoneySeries(bars, smData, tzOffset = 0) {
+  const n = Array.isArray(bars) ? bars.length : 0;
+  const funding_rate = new Array(n).fill(NaN);
+  const funding_apr = new Array(n).fill(NaN);
+  const perp_basis = new Array(n).fill(NaN);
+  const open_interest = new Array(n).fill(NaN);
+  const oi_change_pct = new Array(n).fill(NaN);
+  const top_trader_ratio = new Array(n).fill(NaN);
+  const smart_money_bias = new Array(n).fill(NaN);
+  const smart_money_available = new Array(n).fill(0);
+
+  const rawPoints = Array.isArray(smData) ? smData : (Array.isArray(smData?.points) ? smData.points : []);
+  const points = rawPoints
+    .filter((p) => p && Number.isFinite(Number(p.time)))
+    .map((p) => ({
+      time: Number(p.time) > 1e12 ? Math.floor(Number(p.time) / 1000) : Math.floor(Number(p.time)),
+      fundingRate: p.fundingRate != null && Number.isFinite(Number(p.fundingRate)) ? Number(p.fundingRate) : NaN,
+      fundingApr: p.fundingApr != null && Number.isFinite(Number(p.fundingApr)) ? Number(p.fundingApr) : NaN,
+      basisBps: p.basisBps != null && Number.isFinite(Number(p.basisBps)) ? Number(p.basisBps) : NaN,
+      oiUsd: p.oiUsd != null && Number.isFinite(Number(p.oiUsd)) ? Number(p.oiUsd) : NaN,
+      oiChangePct: p.oiChangePct != null && Number.isFinite(Number(p.oiChangePct)) ? Number(p.oiChangePct) : NaN,
+      topTraderRatio: p.topTraderRatio != null && Number.isFinite(Number(p.topTraderRatio)) ? Number(p.topTraderRatio) : NaN,
+      smBias: p.smBias != null && Number.isFinite(Number(p.smBias)) ? Number(p.smBias) : NaN,
+    }))
+    .sort((a, b) => a.time - b.time);
+
+  const MAX_STALE_SEC = 72 * 3600;
+  let availableBars = 0;
+  if (points.length > 0 && n > 0) {
+    let j = -1;
+    const off = Number.isFinite(tzOffset) ? tzOffset : 0;
+    for (let i = 0; i < n; i++) {
+      const b = bars[i];
+      const barUtc = Number.isFinite(b?.utcTime) ? b.utcTime : (Number(b?.time) - off);
+      if (!Number.isFinite(barUtc)) continue;
+      while (j + 1 < points.length && points[j + 1].time <= barUtc) j++;
+      if (j < 0) continue;
+      const pt = points[j];
+      if (barUtc - pt.time > MAX_STALE_SEC) continue;
+      funding_rate[i] = pt.fundingRate;
+      funding_apr[i] = pt.fundingApr;
+      perp_basis[i] = pt.basisBps;
+      open_interest[i] = pt.oiUsd;
+      oi_change_pct[i] = pt.oiChangePct;
+      top_trader_ratio[i] = pt.topTraderRatio;
+      smart_money_bias[i] = pt.smBias;
+      if (Number.isFinite(pt.fundingApr) || Number.isFinite(pt.oiUsd) || Number.isFinite(pt.topTraderRatio)) {
+        smart_money_available[i] = 1;
+        availableBars++;
+      }
+    }
+  }
+
+  return {
+    funding_rate,
+    funding_apr,
+    perp_basis,
+    open_interest,
+    oi_change_pct,
+    top_trader_ratio,
+    smart_money_bias,
+    smart_money_available,
+    smart_money: {
+      funding_rate,
+      funding_apr,
+      perp_basis,
+      basis_bps: perp_basis,
+      open_interest,
+      oi_usd: open_interest,
+      oi_change_pct,
+      top_trader_ratio,
+      bias: smart_money_bias,
+      available: smart_money_available,
+    },
+    availableBars,
+  };
 }
 
 export { benchmarkSymbolFor };
@@ -660,11 +775,33 @@ function parseExpressionAst(expr) {
 
 function makeEnv(api) {
   const n = api.n;
+  const sm = alignSmartMoneySeries(
+    api._bars || Array.from({ length: n }, (_, i) => ({ time: api.time?.[i] })),
+    api._smartMoney || null,
+    api._tzOffset || 0,
+  );
   const scope = new Map([
     ['open', api.open], ['high', api.high], ['low', api.low], ['close', api.close],
     ['volume', api.volume], ['time', api.time], ['hl2', api.hl2], ['hlc3', api.hlc3],
     ['ohlc4', api.ohlc4], ['bar_index', api.bar_index], ['n', api.n], ['na', NaN],
     ['ta', api.ta],
+    // Historical point-in-time Smart Money derivatives series (zero lookahead)
+    ['funding_rate', sm.funding_rate],
+    ['funding_apr', sm.funding_apr],
+    ['perp_basis', sm.perp_basis],
+    ['open_interest', sm.open_interest],
+    ['oi_change_pct', sm.oi_change_pct],
+    ['top_trader_ratio', sm.top_trader_ratio],
+    ['smart_money_bias', sm.smart_money_bias],
+    ['smart_money_available', sm.smart_money_available],
+    // Concise aliases + structured namespace (`smart_money.funding_apr`, etc.)
+    ['sm_funding_apr', sm.funding_apr],
+    ['sm_basis', sm.perp_basis],
+    ['sm_oi_change', sm.oi_change_pct],
+    ['sm_top_ratio', sm.top_trader_ratio],
+    ['sm_bias', sm.smart_money_bias],
+    ['sm_available', sm.smart_money_available],
+    ['smart_money', sm.smart_money],
   ]);
 
   const isSeries = (v) => Array.isArray(v) || ArrayBuffer.isView(v);
@@ -726,6 +863,8 @@ function makeEnv(api) {
     max: (a, b) => combine(a, b, Math.max),
     nz: (x, y = 0) => api.nz(x, y),
     iff: (c, a, b) => api.iff(c, a, b),
+    isnan: (x) => (isSeries(x) ? Array.from(x, (v) => !Number.isFinite(v)) : !Number.isFinite(x)),
+    isfinite: (x) => (isSeries(x) ? Array.from(x, (v) => Number.isFinite(v)) : Number.isFinite(x)),
     shift: (src, k = 1) => shiftSeries(src, k),
     ref: (src, k = 1) => shiftSeries(src, k),
   };
@@ -795,7 +934,48 @@ function makeEnv(api) {
     }
   }
 
+  const shiftBoolSeries = (series, offset) => {
+    const k = Math.max(0, Math.round(Number(offset) || 0));
+    if (k === 0) return series;
+    if (!isSeries(series)) return new Array(n).fill(false).map((_, i) => (i >= k ? Boolean(series) : false));
+    const out = new Array(n).fill(false);
+    for (let i = k; i < n; i++) out[i] = Boolean(series[i - k]);
+    return out;
+  };
+
+  const crossAboveStrict = (a, b) => {
+    const aa = toArr(a);
+    const bb = toArr(b);
+    const out = new Array(n).fill(false);
+    for (let i = 1; i < n; i++) {
+      const av = aa[i], bv = bb[i], ap = aa[i - 1], bp = bb[i - 1];
+      out[i] = Number.isFinite(av) && Number.isFinite(bv) && Number.isFinite(ap) && Number.isFinite(bp)
+        && av > bv && ap <= bp;
+    }
+    return out;
+  };
+
+  const crossBelowStrict = (a, b) => {
+    const aa = toArr(a);
+    const bb = toArr(b);
+    const out = new Array(n).fill(false);
+    for (let i = 1; i < n; i++) {
+      const av = aa[i], bv = bb[i], ap = aa[i - 1], bp = bb[i - 1];
+      out[i] = Number.isFinite(av) && Number.isFinite(bv) && Number.isFinite(ap) && Number.isFinite(bp)
+        && av < bv && ap >= bp;
+    }
+    return out;
+  };
+
   function resolveValue(val) {
+    if (val && typeof val === 'object' && !Array.isArray(val) && !isSeries(val)) {
+      if (typeof val.value === 'number') return val.value;
+      if (typeof val.ref === 'string') {
+        const base = resolveValue(val.ref);
+        const off = val.offset != null ? Math.max(0, Math.round(Number(val.offset) || 0)) : 0;
+        return off > 0 ? shiftSeries(base, off) : base;
+      }
+    }
     if (typeof val === 'string') {
       const trimmed = val.trim();
       if (trimmed.startsWith('$')) return resolveName(trimmed);
@@ -823,31 +1003,47 @@ function makeEnv(api) {
       return isSeries(v) ? v : Boolean(v);
     }
     if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
+      const nodeOffset = cond.offset != null ? Math.max(0, Math.round(Number(cond.offset) || 0)) : 0;
+      const applyNodeOffset = (res) => (nodeOffset > 0 ? shiftBoolSeries(res, nodeOffset) : res);
+
       if (Array.isArray(cond.all) || Array.isArray(cond.and)) {
         const list = cond.all || cond.and;
-        return list.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) && Boolean(b)));
+        if (!list.length) return applyNodeOffset(true);
+        const out = list.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) && Boolean(b)));
+        return applyNodeOffset(out);
       }
       if (Array.isArray(cond.any) || Array.isArray(cond.or)) {
         const list = cond.any || cond.or;
-        return list.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) || Boolean(b)));
+        if (!list.length) return applyNodeOffset(false);
+        const out = list.map(evalCondition).reduce((acc, cur) => combine(acc, cur, (a, b) => Boolean(a) || Boolean(b)));
+        return applyNodeOffset(out);
       }
       if (cond.not !== undefined) {
         const inner = evalCondition(cond.not);
-        return isSeries(inner) ? Array.from(inner, (x) => !x) : !inner;
+        const out = isSeries(inner) ? Array.from(inner, (x) => !x) : !inner;
+        return applyNodeOffset(out);
       }
-      for (const crossOp of ['crossover', 'crossunder', 'cross']) {
+      for (const crossOp of ['crossover', 'crossunder', 'cross', 'cross_above', 'cross_below']) {
         if (Array.isArray(cond[crossOp]) && cond[crossOp].length === 2) {
-          return builtinFns[crossOp](resolveValue(cond[crossOp][0]), resolveValue(cond[crossOp][1]));
+          const a = resolveValue(cond[crossOp][0]);
+          const b = resolveValue(cond[crossOp][1]);
+          const out = crossOp === 'cross_above'
+            ? crossAboveStrict(a, b)
+            : crossOp === 'cross_below'
+              ? crossBelowStrict(a, b)
+              : builtinFns[crossOp](a, b);
+          return applyNodeOffset(out);
         }
       }
       const shortCmp = { above: '>', below: '<', atLeast: '>=', atMost: '<=' };
       for (const [k, op] of Object.entries(shortCmp)) {
         if (Array.isArray(cond[k]) && cond[k].length === 2) {
-          return evalAst({
+          const out = evalAst({
             type: 'bin', op,
             left: { type: 'lit', value: resolveValue(cond[k][0]) },
             right: { type: 'lit', value: resolveValue(cond[k][1]) },
           });
+          return applyNodeOffset(out);
         }
       }
       const opMap = {
@@ -855,25 +1051,59 @@ function makeEnv(api) {
         '<': '<', lt: '<', below: '<', '<=': '<=', lte: '<=', atmost: '<=',
         '==': '==', eq: '==', '!=': '!=', neq: '!=',
         crossover: 'crossover', crossunder: 'crossunder', cross: 'cross',
+        cross_above: 'cross_above', cross_below: 'cross_below',
+        between: 'between',
       };
       const rawOp = String(cond.op || '').toLowerCase();
       const op = opMap[rawOp];
       if (!op) throw new SpecError(`Unsupported condition object: ${JSON.stringify(cond)}`);
-      const left = resolveValue(cond.left ?? cond.a);
-      const right = resolveValue(cond.right ?? cond.b);
-      if (op === 'crossover' || op === 'crossunder' || op === 'cross') {
-        return builtinFns[op](left, right);
+
+      const leftOff = cond.left_offset != null ? Math.max(0, Math.round(Number(cond.left_offset) || 0)) : 0;
+      const rightOff = cond.right_offset != null ? Math.max(0, Math.round(Number(cond.right_offset) || 0)) : 0;
+      let left = resolveValue(cond.left ?? cond.a);
+      if (leftOff > 0) left = shiftSeries(left, leftOff);
+
+      if (op === 'between') {
+        const bounds = Array.isArray(cond.right) && cond.right.length === 2
+          ? cond.right
+          : [cond.min, cond.max];
+        if (bounds[0] === undefined || bounds[1] === undefined) {
+          throw new SpecError('Condition "between" requires either "right": [min, max] or "min" and "max"');
+        }
+        let lo = resolveValue(bounds[0]);
+        let hi = resolveValue(bounds[1]);
+        if (rightOff > 0) {
+          lo = shiftSeries(lo, rightOff);
+          hi = shiftSeries(hi, rightOff);
+        }
+        const ge = combine(left, lo, (a, b) => a >= b);
+        const le = combine(left, hi, (a, b) => a <= b);
+        return applyNodeOffset(combine(ge, le, (a, b) => Boolean(a) && Boolean(b)));
       }
-      return evalAst({
+
+      let right = resolveValue(cond.right ?? cond.b);
+      if (rightOff > 0) right = shiftSeries(right, rightOff);
+
+      if (op === 'cross_above') return applyNodeOffset(crossAboveStrict(left, right));
+      if (op === 'cross_below') return applyNodeOffset(crossBelowStrict(left, right));
+      if (op === 'crossover' || op === 'crossunder' || op === 'cross') {
+        return applyNodeOffset(builtinFns[op](left, right));
+      }
+      const out = evalAst({
         type: 'bin', op,
         left: { type: 'lit', value: left },
         right: { type: 'lit', value: right },
       });
+      return applyNodeOffset(out);
     }
     throw new SpecError(`Invalid condition: ${JSON.stringify(cond)}`);
   }
 
-  return { scope, isSeries, toArr, shiftSeries, resolveValue, resolveNum, evalAst, evalCondition };
+  return {
+    scope, isSeries, toArr, shiftSeries, shiftBoolSeries,
+    crossAboveStrict, crossBelowStrict,
+    resolveValue, resolveNum, evalAst, evalCondition,
+  };
 }
 
 // Indicators that take chart bars internally (already bound on `api.ta`) rather than a `source` array.
@@ -1049,12 +1279,620 @@ function executeApexSwingSpec(rawSpec, api) {
 }
 
 // ---------------------------------------------------------------------------
+// Schema V2 (pandas-ta + VectorBT Parity) Validator, Migrator & Executor
+// ---------------------------------------------------------------------------
+
+const V2_TOP_KEYS = new Set([
+  'schema_version', 'id', 'name', 'shortName', 'description', 'overlay', 'precision',
+  'inputs', 'indicators', 'execution', 'risk',
+  'freq', 'session', 'fill_timing', 'fees_pct', 'slippage_pct', 'sl_stop', 'tp_stop', 'ts_stop',
+  'rules', 'entries', 'closes', 'plots', 'hlines', 'fills', 'markers', 'backtest_meta',
+]);
+const V2_INDICATOR_KINDS = new Set(['ema', 'sma', 'rsi', 'macd', 'bbands', 'atr', 'vwap']);
+const V2_SOURCES = new Set(['open', 'high', 'low', 'close', 'volume']);
+const V2_FREQS = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w']);
+const V2_SESSIONS = new Set(['rth', 'extended', '24x7']);
+const V2_FILL_TIMINGS = new Set(['next_open', 'same_close']);
+const V2_VWAP_ANCHORS = new Set(['D', 'session', 'utc_day', 'et_day', 'rth']);
+const V2_RULE_OPS = new Set(['>', '<', '>=', '<=', '==', 'cross_above', 'cross_below', 'between']);
+
+const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const fmtPandasFloat = (v) => (Number.isInteger(v) ? `${v}.0` : String(v));
+
+function validateV2Offset(val, path) {
+  if (val === undefined) return 0;
+  if (!Number.isInteger(val) || val < 0) {
+    throw new SpecError(`${path}: offset must be a non-negative integer, got ${JSON.stringify(val)}`);
+  }
+  return val;
+}
+
+function validateV2Operand(op, path) {
+  if (typeof op === 'number' && Number.isFinite(op)) return;
+  if (typeof op === 'string' && op.trim().length > 0) return;
+  if (isPlainObj(op)) {
+    const keys = Object.keys(op);
+    if (typeof op.value === 'number' && Number.isFinite(op.value) && keys.length === 1) return;
+    if (typeof op.ref === 'string' && op.ref.trim().length > 0 && keys.every((k) => k === 'ref' || k === 'offset')) {
+      validateV2Offset(op.offset, `${path}.offset`);
+      return;
+    }
+  }
+  throw new SpecError(`${path}: invalid operand ${JSON.stringify(op)} (expected number, string ref, or { ref, offset })`);
+}
+
+function validateV2RuleNode(node, path, depth = 0) {
+  if (depth > 24) throw new SpecError(`${path}: rule tree exceeds maximum nesting depth`);
+  if (typeof node === 'boolean') return;
+  if (!isPlainObj(node)) {
+    throw new SpecError(`${path}: rule node must be an object or boolean`);
+  }
+  validateV2Offset(node.offset, `${path}.offset`);
+
+  if (node.and !== undefined) {
+    if (!Array.isArray(node.and) || node.and.length === 0) {
+      throw new SpecError(`${path}.and: must be a non-empty array of rule nodes`);
+    }
+    node.and.forEach((child, idx) => validateV2RuleNode(child, `${path}.and[${idx}]`, depth + 1));
+    return;
+  }
+  if (node.or !== undefined) {
+    if (!Array.isArray(node.or) || node.or.length === 0) {
+      throw new SpecError(`${path}.or: must be a non-empty array of rule nodes`);
+    }
+    node.or.forEach((child, idx) => validateV2RuleNode(child, `${path}.or[${idx}]`, depth + 1));
+    return;
+  }
+  if (node.not !== undefined) {
+    validateV2RuleNode(node.not, `${path}.not`, depth + 1);
+    return;
+  }
+  if (typeof node.op !== 'string' || !V2_RULE_OPS.has(node.op)) {
+    throw new SpecError(`${path}: unsupported operator ${JSON.stringify(node.op)} (expected one of ${[...V2_RULE_OPS].join(', ')})`);
+  }
+  if (node.left === undefined) throw new SpecError(`${path}: missing "left" operand`);
+  validateV2Operand(node.left, `${path}.left`);
+  validateV2Offset(node.left_offset, `${path}.left_offset`);
+  validateV2Offset(node.right_offset, `${path}.right_offset`);
+
+  if (node.op === 'between') {
+    if (Array.isArray(node.right)) {
+      if (node.right.length !== 2) throw new SpecError(`${path}.right: "between" requires [min, max]`);
+      validateV2Operand(node.right[0], `${path}.right[0]`);
+      validateV2Operand(node.right[1], `${path}.right[1]`);
+    } else if (node.min !== undefined && node.max !== undefined) {
+      validateV2Operand(node.min, `${path}.min`);
+      validateV2Operand(node.max, `${path}.max`);
+    } else {
+      throw new SpecError(`${path}: "between" requires "right": [min, max] or both "min" and "max"`);
+    }
+  } else {
+    if (node.right === undefined) throw new SpecError(`${path}: missing "right" operand`);
+    validateV2Operand(node.right, `${path}.right`);
+  }
+}
+
+/**
+ * Validates a Schema V2 strategy object against the shared `strategy.schema.json` contract.
+ * Returns normalized execution/risk/indicator/rule structures or throws `SpecError`.
+ */
+export function validateStrategyV2Spec(raw) {
+  if (!isPlainObj(raw)) throw new SpecError('Strategy V2 document must be a JSON object or YAML mapping');
+  if (String(raw.schema_version ?? '') !== '2.0') {
+    throw new SpecError(`Expected schema_version "2.0", got ${JSON.stringify(raw.schema_version)}`);
+  }
+  for (const k of Object.keys(raw)) {
+    if (!V2_TOP_KEYS.has(k)) throw new SpecError(`Unknown top-level key "${k}" in Schema V2 strategy`);
+  }
+  if (typeof raw.name !== 'string' || !raw.name.trim()) {
+    throw new SpecError('Schema V2 strategy requires a non-empty "name"');
+  }
+
+  // Normalize indicators list
+  const indicators = [];
+  if (Array.isArray(raw.indicators)) {
+    raw.indicators.forEach((item, idx) => {
+      if (!isPlainObj(item)) throw new SpecError(`indicators[${idx}] must be an object`);
+      indicators.push({ ...item, _path: `indicators[${idx}]` });
+    });
+  } else if (isPlainObj(raw.indicators)) {
+    for (const [alias, item] of Object.entries(raw.indicators)) {
+      if (!isPlainObj(item)) throw new SpecError(`indicators.${alias} must be an object`);
+      indicators.push({ alias, ...item, _path: `indicators.${alias}` });
+    }
+  } else if (raw.indicators !== undefined) {
+    throw new SpecError('"indicators" must be an array or object');
+  }
+
+  for (const ind of indicators) {
+    const p = ind._path;
+    if (typeof ind.kind !== 'string' || !V2_INDICATOR_KINDS.has(ind.kind)) {
+      throw new SpecError(`${p}.kind: must be one of ${[...V2_INDICATOR_KINDS].join(', ')} (lowercase), got ${JSON.stringify(ind.kind)}`);
+    }
+    if (ind.source !== undefined && (typeof ind.source !== 'string' || !V2_SOURCES.has(ind.source))) {
+      throw new SpecError(`${p}.source: must be one of ${[...V2_SOURCES].join(', ')}, got ${JSON.stringify(ind.source)}`);
+    }
+    if (ind.ddof !== undefined && ind.ddof !== 0 && ind.ddof !== 1) {
+      throw new SpecError(`${p}.ddof: must be 0 or 1`);
+    }
+    if (ind.anchor !== undefined && (typeof ind.anchor !== 'string' || !V2_VWAP_ANCHORS.has(ind.anchor))) {
+      throw new SpecError(`${p}.anchor: must be one of ${[...V2_VWAP_ANCHORS].join(', ')}`);
+    }
+  }
+
+  // Execution & risk
+  const execRaw = isPlainObj(raw.execution) ? raw.execution : {};
+  if (raw.execution !== undefined && !isPlainObj(raw.execution)) {
+    throw new SpecError('"execution" must be an object');
+  }
+  const riskRaw = isPlainObj(raw.risk) ? raw.risk : {};
+  if (raw.risk !== undefined && !isPlainObj(raw.risk)) {
+    throw new SpecError('"risk" must be an object');
+  }
+
+  const freq = execRaw.freq ?? raw.freq ?? null;
+  if (freq !== null && (typeof freq !== 'string' || !V2_FREQS.has(freq))) {
+    throw new SpecError(`execution.freq: must be one of ${[...V2_FREQS].join(', ')}, got ${JSON.stringify(freq)}`);
+  }
+  const session = execRaw.session ?? raw.session ?? 'extended';
+  if (typeof session !== 'string' || !V2_SESSIONS.has(session)) {
+    throw new SpecError(`execution.session: must be one of ${[...V2_SESSIONS].join(', ')}, got ${JSON.stringify(session)}`);
+  }
+  const fill_timing = execRaw.fill_timing ?? raw.fill_timing ?? 'next_open';
+  if (typeof fill_timing !== 'string' || !V2_FILL_TIMINGS.has(fill_timing)) {
+    throw new SpecError(`execution.fill_timing: must be "next_open" or "same_close", got ${JSON.stringify(fill_timing)}`);
+  }
+
+  const optBoundNum = (v, lo, hi, path) => {
+    if (v === undefined || v === null) return null;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) {
+      throw new SpecError(`${path}: must be a number between ${lo} and ${hi}, got ${JSON.stringify(v)}`);
+    }
+    return v;
+  };
+  const fees_pct = optBoundNum(execRaw.fees_pct ?? raw.fees_pct, 0, 10, 'execution.fees_pct') ?? 0;
+  const slippage_pct = optBoundNum(execRaw.slippage_pct ?? raw.slippage_pct, 0, 10, 'execution.slippage_pct') ?? 0;
+  const sl_stop = optBoundNum(riskRaw.sl_stop ?? execRaw.sl_stop ?? raw.sl_stop, 0, 1, 'risk.sl_stop');
+  const tp_stop = optBoundNum(riskRaw.tp_stop ?? execRaw.tp_stop ?? raw.tp_stop, 0, 10, 'risk.tp_stop');
+  const ts_stop = optBoundNum(riskRaw.ts_stop ?? execRaw.ts_stop ?? raw.ts_stop, 0, 1, 'risk.ts_stop');
+  const max_bars = riskRaw.max_bars ?? null;
+  if (max_bars !== null && (!Number.isInteger(max_bars) || max_bars < 1)) {
+    throw new SpecError(`risk.max_bars: must be an integer >= 1`);
+  }
+  const intrabar_order = riskRaw.intrabar_order ?? execRaw.intrabar_order ?? 'stop_first';
+  if (intrabar_order !== 'stop_first' && intrabar_order !== 'target_first') {
+    throw new SpecError(`intrabar_order must be "stop_first" or "target_first"`);
+  }
+
+  // Rules validation
+  const rulesObj = isPlainObj(raw.rules) ? raw.rules : {};
+  if (raw.rules !== undefined && !isPlainObj(raw.rules)) throw new SpecError('"rules" must be an object');
+  for (const key of ['long_entry', 'long_exit', 'short_entry', 'short_exit']) {
+    if (rulesObj[key] !== undefined) validateV2RuleNode(rulesObj[key], `rules.${key}`);
+  }
+
+  const entries = raw.entries ?? rulesObj.entries ?? [];
+  if (!Array.isArray(entries)) throw new SpecError('"entries" must be an array');
+  entries.forEach((e, idx) => {
+    if (!isPlainObj(e)) throw new SpecError(`entries[${idx}] must be an object`);
+    if (e.side !== 'long' && e.side !== 'short') {
+      throw new SpecError(`entries[${idx}].side must be "long" or "short"`);
+    }
+    if (e.when === undefined) throw new SpecError(`entries[${idx}].when is required`);
+    validateV2RuleNode(e.when, `entries[${idx}].when`);
+  });
+
+  const closes = raw.closes ?? rulesObj.closes ?? [];
+  if (!Array.isArray(closes)) throw new SpecError('"closes" must be an array');
+  closes.forEach((c, idx) => {
+    if (!isPlainObj(c)) throw new SpecError(`closes[${idx}] must be an object`);
+    if (c.when === undefined) throw new SpecError(`closes[${idx}].when is required`);
+    validateV2RuleNode(c.when, `closes[${idx}].when`);
+  });
+
+  if (raw.backtest_meta !== undefined && !isPlainObj(raw.backtest_meta)) {
+    throw new SpecError('"backtest_meta" must be an object');
+  }
+
+  return {
+    schema_version: '2.0',
+    id: raw.id || null,
+    name: raw.name.trim(),
+    shortName: raw.shortName,
+    description: raw.description || '',
+    overlay: raw.overlay ?? true,
+    precision: raw.precision,
+    inputs: raw.inputs,
+    indicators,
+    execution: {
+      freq,
+      session,
+      fill_timing,
+      capital: execRaw.capital ?? 10000,
+      size: execRaw.size ?? { percent: 100 },
+      pyramiding: execRaw.pyramiding ?? 1,
+      fees_pct,
+      slippage_pct,
+      intrabar_order,
+    },
+    risk: { sl_stop, tp_stop, ts_stop, max_bars, intrabar_order },
+    rules: {
+      long_entry: rulesObj.long_entry,
+      long_exit: rulesObj.long_exit,
+      short_entry: rulesObj.short_entry,
+      short_exit: rulesObj.short_exit,
+      entries,
+      closes,
+    },
+    plots: raw.plots,
+    hlines: raw.hlines,
+    fills: raw.fills,
+    markers: raw.markers,
+    backtest_meta: raw.backtest_meta || null,
+  };
+}
+
+/**
+ * Computes a Schema V2 `pandas-ta` indicator and registers deterministic output aliases
+ * (`EMA_9`, `SMA_20`, `RSI_14`, `ATR_14`, `VWAP_D`, `MACD_12_26_9` / `MACDh_...` / `MACDs_...`,
+ * `BBL_20_2.0` / `BBM_...` / `BBU_...`) plus any explicit `alias` in `env.scope`.
+ */
+function registerV2Indicator(ind, api, env, session) {
+  const kind = ind.kind;
+  const srcName = ind.source ?? 'close';
+  const src = env.toArr(env.resolveValue(srcName));
+
+  switch (kind) {
+    case 'ema': {
+      const length = env.resolveNum(ind.length, 10);
+      const series = api.ta.ema(src, length);
+      env.scope.set(`EMA_${length}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'sma': {
+      const length = env.resolveNum(ind.length, 10);
+      const series = api.ta.sma(src, length);
+      env.scope.set(`SMA_${length}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'rsi': {
+      const length = env.resolveNum(ind.length, 14);
+      const series = api.ta.rsi(src, length);
+      env.scope.set(`RSI_${length}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'atr': {
+      const length = env.resolveNum(ind.length, 14);
+      const series = api.ta.atr(length);
+      env.scope.set(`ATR_${length}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'vwap': {
+      const anchor = ind.anchor || 'D';
+      const series = api.ta.vwap({ anchor, tzOffset: api._tzOffset || 0, session });
+      env.scope.set('VWAP_D', series);
+      env.scope.set(`VWAP_${anchor}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'macd': {
+      const fast = env.resolveNum(ind.fast, 12);
+      const slow = env.resolveNum(ind.slow, 26);
+      const signal = env.resolveNum(ind.signal, 9);
+      const res = api.ta.macd(src, fast, slow, signal);
+      env.scope.set(`MACD_${fast}_${slow}_${signal}`, res.macd);
+      env.scope.set(`MACDh_${fast}_${slow}_${signal}`, res.hist);
+      env.scope.set(`MACDs_${fast}_${slow}_${signal}`, res.signal);
+      if (ind.alias) {
+        if (ind.output && Object.hasOwn(res, ind.output)) {
+          env.scope.set(ind.alias, res[ind.output]);
+        } else {
+          env.scope.set(ind.alias, res);
+          env.scope.set(`${ind.alias}_macd`, res.macd);
+          env.scope.set(`${ind.alias}_hist`, res.hist);
+          env.scope.set(`${ind.alias}_signal`, res.signal);
+        }
+      }
+      return res;
+    }
+    case 'bbands': {
+      const length = env.resolveNum(ind.length, 20);
+      const std = env.resolveNum(ind.std, 2.0);
+      const ddof = ind.ddof ?? 0;
+      const res = api.ta.bb(src, length, std, ddof);
+      const sFmt = fmtPandasFloat(std);
+      env.scope.set(`BBL_${length}_${sFmt}`, res.lower);
+      env.scope.set(`BBM_${length}_${sFmt}`, res.basis);
+      env.scope.set(`BBU_${length}_${sFmt}`, res.upper);
+      if (Number.isInteger(std)) {
+        env.scope.set(`BBL_${length}_${std}`, res.lower);
+        env.scope.set(`BBM_${length}_${std}`, res.basis);
+        env.scope.set(`BBU_${length}_${std}`, res.upper);
+      }
+      if (ind.alias) {
+        const mapped = { lower: res.lower, mid: res.basis, basis: res.basis, upper: res.upper };
+        if (ind.output && Object.hasOwn(mapped, ind.output)) {
+          env.scope.set(ind.alias, mapped[ind.output]);
+        } else {
+          env.scope.set(ind.alias, mapped);
+        }
+      }
+      return res;
+    }
+    default:
+      throw new SpecError(`Unsupported Schema V2 indicator kind "${kind}"`);
+  }
+}
+
+function bindInputsToEnv(inputsDef, api, env) {
+  if (Array.isArray(inputsDef)) {
+    for (const item of inputsDef) {
+      if (!item || typeof item !== 'object' || !item.id) {
+        throw new SpecError('Each array item in "inputs" must have an "id" and "default"');
+      }
+      const val = api.input(item.title || item.id, item.default ?? item.def ?? 0, {
+        min: item.min, max: item.max, step: item.step, options: item.options, type: item.type,
+      });
+      env.scope.set(item.id, val);
+    }
+  } else if (inputsDef && typeof inputsDef === 'object') {
+    for (const [id, cfg] of Object.entries(inputsDef)) {
+      if (cfg !== null && typeof cfg === 'object' && !Array.isArray(cfg)) {
+        const defVal = cfg.default ?? cfg.def ?? cfg.value ?? 0;
+        const val = api.input(cfg.title || cfg.label || id, defVal, {
+          min: cfg.min, max: cfg.max, step: cfg.step, options: cfg.options, type: cfg.type,
+        });
+        env.scope.set(id, val);
+      } else {
+        const val = api.input(id, cfg);
+        env.scope.set(id, val);
+      }
+    }
+  }
+}
+
+function renderVisualsFromSpec(spec, api, env) {
+  const plotRefs = new Map();
+  if (Array.isArray(spec.plots)) {
+    for (const p of spec.plots) {
+      if (typeof p === 'string') {
+        const key = api.plot(env.resolveValue(p), { title: p });
+        plotRefs.set(p, key);
+        continue;
+      }
+      if (!p || typeof p !== 'object') continue;
+      const src = p.series ?? p.source ?? p.expr ?? p.id;
+      if (src == null) throw new SpecError('Each entry in "plots" requires a "series" or "expr"');
+      const key = api.plot(env.resolveValue(src), {
+        title: p.title || (typeof src === 'string' ? src : undefined),
+        color: p.color,
+        style: p.style,
+        width: p.width,
+      });
+      if (p.id) plotRefs.set(p.id, key);
+      if (typeof src === 'string') plotRefs.set(src, key);
+    }
+  }
+  if (Array.isArray(spec.hlines)) {
+    for (const h of spec.hlines) {
+      if (typeof h === 'number' || typeof h === 'string') {
+        api.hline(env.resolveNum(h));
+      } else if (h && typeof h === 'object') {
+        api.hline(env.resolveNum(h.price ?? h.level ?? h.value), { color: h.color });
+      }
+    }
+  }
+  if (Array.isArray(spec.fills)) {
+    for (const f of spec.fills) {
+      if (!f || typeof f !== 'object') continue;
+      const resolveFillRef = (r) => {
+        if (typeof r === 'number') return r;
+        if (typeof r === 'string' && plotRefs.has(r)) return plotRefs.get(r);
+        if (typeof r === 'string' && r.startsWith('$')) return env.resolveNum(r);
+        if (typeof r === 'string' && env.scope.has(r) && typeof env.scope.get(r) === 'number') return env.scope.get(r);
+        return r;
+      };
+      api.fill(resolveFillRef(f.from ?? f.a), resolveFillRef(f.to ?? f.b), { color: f.color });
+    }
+  }
+  if (Array.isArray(spec.markers)) {
+    for (const m of spec.markers) {
+      if (!m || typeof m !== 'object') continue;
+      api.marker(env.evalCondition(m.when ?? m.condition), {
+        position: m.position, shape: m.shape, color: m.color, text: m.text, size: m.size,
+      });
+    }
+  }
+}
+
+function executeSchemaV2Spec(rawSpec, api) {
+  const v2 = validateStrategyV2Spec(rawSpec);
+  const exec = v2.execution;
+  const risk = v2.risk;
+
+  api.strategy(v2.name, {
+    shortName: v2.shortName,
+    overlay: v2.overlay,
+    precision: v2.precision,
+    capital: exec.capital,
+    size: exec.size,
+    commission: exec.fees_pct,
+    slippage: exec.slippage_pct,
+    pyramiding: exec.pyramiding,
+    fillOn: exec.fill_timing === 'same_close' ? 'close' : 'open',
+    intrabarOrder: risk.intrabar_order,
+    session: exec.session,
+    freq: exec.freq,
+    tzOffset: api._tzOffset || 0,
+  });
+
+  api._setSchemaVersion?.('2.0');
+  if (v2.backtest_meta) api._setBacktestMeta?.(v2.backtest_meta);
+
+  const env = makeEnv(api);
+  bindInputsToEnv(v2.inputs, api, env);
+
+  for (const ind of v2.indicators) {
+    registerV2Indicator(ind, api, env, exec.session);
+  }
+
+  renderVisualsFromSpec(v2, api, env);
+
+  // VectorBT-style directional rule slots
+  if (v2.rules.long_entry !== undefined) {
+    api.strategy.entry('Long', 'long', env.evalCondition(v2.rules.long_entry));
+  }
+  if (v2.rules.short_entry !== undefined) {
+    api.strategy.entry('Short', 'short', env.evalCondition(v2.rules.short_entry));
+  }
+  if (v2.rules.long_exit !== undefined) {
+    api.strategy.close('Long', env.evalCondition(v2.rules.long_exit));
+  }
+  if (v2.rules.short_exit !== undefined) {
+    api.strategy.close('Short', env.evalCondition(v2.rules.short_exit));
+  }
+
+  // Explicit entry / close rule arrays
+  v2.rules.entries.forEach((e, idx) => {
+    const id = e.id || (e.side === 'short' ? `Short ${idx + 1}` : `Long ${idx + 1}`);
+    const qty = e.qty != null ? env.resolveNum(e.qty) : undefined;
+    api.strategy.entry(id, e.side, env.evalCondition(e.when), { qty, comment: e.comment });
+  });
+  v2.rules.closes.forEach((c) => {
+    api.strategy.close(c.id ?? null, env.evalCondition(c.when));
+  });
+
+  // VectorBT decimal fractions (0.02 = 2%) -> backtest.js percentage points (2)
+  const stopLoss = risk.sl_stop != null && risk.sl_stop > 0 ? risk.sl_stop * 100 : 0;
+  const takeProfit = risk.tp_stop != null && risk.tp_stop > 0 ? risk.tp_stop * 100 : 0;
+  const trailing = risk.ts_stop != null && risk.ts_stop > 0 ? risk.ts_stop * 100 : 0;
+  if (stopLoss || takeProfit || trailing) {
+    api.strategy.exit({ from: null, stopLoss, takeProfit, trailing });
+  }
+
+  if (risk.max_bars && risk.max_bars > 0) {
+    api.strategy.onBar((i, s) => {
+      if (s.position.side && s.position.barsInTrade >= risk.max_bars) {
+        s.close(null, { comment: `Max ${risk.max_bars} bars` });
+      }
+    });
+  }
+}
+
+/**
+ * Migrates a V1 declarative strategy object into a Schema V2 ("2.0") object.
+ * Already-V2 objects are returned normalized as-is; preserves `backtest_meta`.
+ */
+export function migrateV1ToV2(raw) {
+  if (!isPlainObj(raw)) throw new SpecError('Cannot migrate non-object strategy spec to Schema V2');
+  if (isSchemaV2Spec(raw)) return raw;
+
+  const stratCfg = isPlainObj(raw.strategy) ? raw.strategy : {};
+  const indicators = [];
+  const rawInds = raw.indicators ?? raw.series ?? {};
+  const kindMap = { bb: 'bbands', bbands: 'bbands', ema: 'ema', sma: 'sma', rsi: 'rsi', macd: 'macd', atr: 'atr', vwap: 'vwap' };
+  const convertInd = (alias, def) => {
+    if (!isPlainObj(def)) return;
+    const rawKind = String(def.kind || def.fn || def.type || def.indicator || '').toLowerCase();
+    const kind = kindMap[rawKind];
+    if (!kind) return;
+    const item = { kind };
+    if (alias) item.alias = alias;
+    if (def.source && V2_SOURCES.has(String(def.source).toLowerCase())) item.source = String(def.source).toLowerCase();
+    if (def.length ?? def.period) item.length = def.length ?? def.period;
+    if (def.fast != null) item.fast = def.fast;
+    if (def.slow != null) item.slow = def.slow;
+    if (def.signal != null) item.signal = def.signal;
+    if (def.std ?? def.mult ?? def.stddev) item.std = def.std ?? def.mult ?? def.stddev;
+    if (def.ddof != null) item.ddof = def.ddof;
+    if (def.anchor) item.anchor = def.anchor;
+    if (def.output) item.output = def.output;
+    indicators.push(item);
+  };
+  if (Array.isArray(rawInds)) rawInds.forEach((d) => convertInd(d?.id || d?.alias, d));
+  else if (isPlainObj(rawInds)) Object.entries(rawInds).forEach(([k, d]) => convertInd(k, d));
+
+  const migrateCond = (c) => {
+    if (typeof c === 'boolean') return c;
+    if (!isPlainObj(c)) return c;
+    if (Array.isArray(c.all) || Array.isArray(c.and)) return { and: (c.all || c.and).map(migrateCond) };
+    if (Array.isArray(c.any) || Array.isArray(c.or)) return { or: (c.any || c.or).map(migrateCond) };
+    if (c.not !== undefined) return { not: migrateCond(c.not) };
+    if (Array.isArray(c.crossover) && c.crossover.length === 2) return { op: 'cross_above', left: c.crossover[0], right: c.crossover[1] };
+    if (Array.isArray(c.crossunder) && c.crossunder.length === 2) return { op: 'cross_below', left: c.crossunder[0], right: c.crossunder[1] };
+    const shortMap = { above: '>', below: '<', atLeast: '>=', atMost: '<=' };
+    for (const [k, op] of Object.entries(shortMap)) {
+      if (Array.isArray(c[k]) && c[k].length === 2) return { op, left: c[k][0], right: c[k][1] };
+    }
+    if (c.op) {
+      const m = { crossover: 'cross_above', crossunder: 'cross_below', gt: '>', gte: '>=', lt: '<', lte: '<=', eq: '==' };
+      const op = m[String(c.op).toLowerCase()] || c.op;
+      const out = { op, left: c.left ?? c.a };
+      if (c.right !== undefined || c.b !== undefined) out.right = c.right ?? c.b;
+      if (c.min !== undefined) out.min = c.min;
+      if (c.max !== undefined) out.max = c.max;
+      if (c.offset != null) out.offset = c.offset;
+      return out;
+    }
+    return c;
+  };
+
+  const rawExits = raw.exits ?? raw.exit ?? raw.rules?.exits ?? [];
+  const firstExit = Array.isArray(rawExits) ? (rawExits[0] || {}) : (isPlainObj(rawExits) ? rawExits : {});
+  const pctToFrac = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Number((v / 100).toPrecision(8)) : null);
+
+  const fillOn = stratCfg.fillOn ?? raw.fillOn ?? 'open';
+  const v2 = {
+    schema_version: '2.0',
+    name: String(raw.name || raw.title || stratCfg.name || 'Migrated Strategy'),
+    overlay: raw.overlay ?? stratCfg.overlay ?? true,
+    indicators,
+    execution: {
+      session: raw.session || 'extended',
+      fill_timing: fillOn === 'close' ? 'same_close' : 'next_open',
+      capital: stratCfg.capital ?? raw.capital ?? 10000,
+      size: stratCfg.size ?? raw.size ?? { percent: 100 },
+      pyramiding: stratCfg.pyramiding ?? raw.pyramiding ?? 1,
+      fees_pct: stratCfg.commission ?? raw.commission ?? 0,
+      slippage_pct: stratCfg.slippage ?? raw.slippage ?? 0,
+    },
+    risk: {
+      sl_stop: pctToFrac(firstExit.stopLoss ?? firstExit.stopLossPct ?? firstExit.sl),
+      tp_stop: pctToFrac(firstExit.takeProfit ?? firstExit.takeProfitPct ?? firstExit.tp),
+      ts_stop: pctToFrac(firstExit.trailing ?? firstExit.trailingPct ?? firstExit.trail),
+    },
+    entries: (raw.entries ?? raw.rules?.entries ?? []).map((e, i) => ({
+      id: e.id || e.name || (String(e.side || '').toLowerCase() === 'short' ? `Short ${i + 1}` : `Long ${i + 1}`),
+      side: String(e.side ?? e.direction ?? 'long').toLowerCase() === 'short' ? 'short' : 'long',
+      when: migrateCond(e.when ?? e.condition ?? true),
+    })),
+    closes: (raw.closes ?? raw.rules?.closes ?? []).map((c) => ({
+      id: c.id ?? c.name ?? c.from ?? null,
+      when: migrateCond(c.when ?? c.condition ?? true),
+    })),
+  };
+  if (raw.inputs || raw.params) v2.inputs = raw.inputs ?? raw.params;
+  if (Array.isArray(raw.plots)) v2.plots = raw.plots;
+  if (Array.isArray(raw.hlines)) v2.hlines = raw.hlines;
+  if (isPlainObj(raw.backtest_meta)) v2.backtest_meta = raw.backtest_meta;
+  return v2;
+}
+
+// ---------------------------------------------------------------------------
 // Execute Parsed YAML/JSON Strategy Spec against Wickline's Script Worker API
 // ---------------------------------------------------------------------------
 
 export function executeStrategySpec(spec, api) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new SpecError('Strategy document must be a YAML mapping or JSON object');
+  }
+  if (isSchemaV2Spec(spec)) {
+    executeSchemaV2Spec(spec, api);
+    return;
   }
   if (isApexSwingSpec(spec)) {
     executeApexSwingSpec(spec, api);
@@ -1083,6 +1921,8 @@ export function executeStrategySpec(spec, api) {
       pyramiding: stratCfg.pyramiding ?? spec.pyramiding,
       fillOn: stratCfg.fillOn ?? spec.fillOn,
     });
+    api._setSchemaVersion?.('1.0');
+    if (isPlainObj(spec.backtest_meta)) api._setBacktestMeta?.(spec.backtest_meta);
   } else {
     api.indicator(name, { shortName, overlay, precision });
   }

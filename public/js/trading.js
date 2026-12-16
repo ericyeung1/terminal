@@ -60,13 +60,62 @@ export function paperLines(acct, symbol) {
   return lines;
 }
 
+/** Pre-trade draggable bracket preview lines (Entry, SL, TP) with live $ risk, qty, and R:R labels. */
+export function computeBracketPreviewLines({ side, type, qty, entry, sl, tp, useSl, useTp, equity = 0 }) {
+  const lines = [];
+  const ePx = Number(entry);
+  const q = Number(qty);
+  if (!(ePx > 0)) return lines;
+  const dir = side === 'sell' ? -1 : 1;
+  const sideLabel = side === 'sell' ? 'SHORT' : 'LONG';
+
+  lines.push({
+    id: 'preview:entry',
+    price: ePx,
+    color: side === 'sell' ? COLORS.short : COLORS.long,
+    style: type === 'market' ? 'solid' : 'dashed',
+    drag: true,
+    title: `PLAN ${sideLabel} ${q > 0 ? fmtQty(q) : ''} @ ${fmtPrice(ePx)}`,
+  });
+
+  const slPx = useSl ? Number(sl) : NaN;
+  const slPnl = Number.isFinite(slPx) && slPx > 0 && q > 0 ? (slPx - ePx) * q * dir : null;
+  if (Number.isFinite(slPx) && slPx > 0) {
+    const eqPct = equity > 0 && slPnl != null ? ` (${pct((slPnl / equity) * 100)})` : '';
+    lines.push({
+      id: 'preview:sl',
+      price: slPx,
+      color: COLORS.sl,
+      style: 'dashed',
+      drag: true,
+      title: `PLAN SL ${slPnl != null ? `${money(slPnl, true)}${eqPct}` : fmtPrice(slPx)}`,
+    });
+  }
+
+  const tpPx = useTp ? Number(tp) : NaN;
+  const tpPnl = Number.isFinite(tpPx) && tpPx > 0 && q > 0 ? (tpPx - ePx) * q * dir : null;
+  if (Number.isFinite(tpPx) && tpPx > 0) {
+    const rr = slPnl != null && slPnl < 0 && tpPnl != null ? ` · ${fixed(tpPnl / -slPnl, 1)}R` : '';
+    lines.push({
+      id: 'preview:tp',
+      price: tpPx,
+      color: COLORS.tp,
+      style: 'dashed',
+      drag: true,
+      title: `PLAN TP ${tpPnl != null ? `${money(tpPnl, true)}${rr}` : fmtPrice(tpPx)}`,
+    });
+  }
+  return lines;
+}
+
 export class TradingPanel {
   /** evaluate: false in pop-out windows (only the main window fills live paper orders). */
-  constructor({ getView, getViews, toast, onPick, evaluate = true }) {
+  constructor({ getView, getViews, toast, onPick, onClosedTrade, evaluate = true }) {
     this.getView = getView;
     this.getViews = getViews;
     this.toast = toast;
     this.onPick = onPick;
+    this.onClosedTrade = onClosedTrade;
     this.evaluate = evaluate;
     this.el = $('#trading');
     this.content = $('#tr-content');
@@ -74,7 +123,9 @@ export class TradingPanel {
     this.live = new PaperAccount({}, store.get('paper', null));
     if (this.replayAccount) { const _rep = buildReplayReport(this.replayAccount); openReplayReportModal(_rep); } this.replayAccount = null; // shared practice account during synchronized multi-chart replay
     const saved = store.get('paperTicket', {});
-    this.ticket = { side: 'buy', type: 'market', qty: 1, price: '', sl: '', tp: '', useSl: false, useTp: false, ...saved };
+    this.ticket = { side: 'buy', type: 'market', qty: 1, price: '', sl: '', tp: '', useSl: false, useTp: false, autoRisk: false, riskPct: store.get('paperRiskPct', 1), ...saved };
+    this.bracketPreview = false;
+    this.lastLoggedLiveTrades = this.live.trades.length;
     this.qtys = store.get('paperQty', {}); // symbol -> the last quantity traded (1 BTC and 1 share are very different)
     this.tab = 'positions';
     this.resetArmed = 0;
@@ -131,6 +182,7 @@ export class TradingPanel {
 
   close() {
     this.el.hidden = true;
+    this.bracketPreview = false;
     document.body.classList.remove('trading-open');
     window.dispatchEvent(new Event('resize'));
     this.refresh(true);
@@ -346,6 +398,7 @@ export class TradingPanel {
 
   placeFromTicket() {
     const t = this.ticket;
+    this.bracketPreview = false;
     this.place(this.view, {
       side: t.side, type: t.type, qty: Number(t.qty), price: t.type === 'market' ? null : t.price,
       sl: t.useSl ? t.sl : null, tp: t.useTp ? t.tp : null,
@@ -365,10 +418,62 @@ export class TradingPanel {
     } else this.handleFills(acct, res.fills, true);
   }
 
-  /** A paper line was dragged on a chart: move the stop, target or order. */
+  /** Recalculate ticket qty when Risk % auto-sizing is turned on and entry/SL are valid. */
+  applyRiskSizing() {
+    const tk = this.ticket;
+    if (!tk.autoRisk || !tk.useSl) return;
+    const view = this.view;
+    const acct = this.accountFor(view);
+    const px = this.priceOf(view);
+    const entry = tk.type === 'market' ? px : Number(tk.price);
+    const sl = Number(tk.sl);
+    const riskPct = Number(tk.riskPct);
+    const dist = Math.abs(entry - sl);
+    if (!(entry > 0 && sl > 0 && dist > 0 && riskPct > 0 && acct?.equity > 0)) return;
+    const riskBudget = acct.equity * (Math.min(25, riskPct) / 100);
+    const rawQty = riskBudget / dist;
+    const q = rawQty >= 10 ? Math.floor(rawQty) : Number(rawQty.toPrecision(4));
+    if (q > 0) {
+      tk.qty = q;
+      if (view?.state.symbol) { this.qtys[view.state.symbol] = q; store.set('paperQty', this.qtys); }
+      const qIn = this.ticketEl.elements?.qty;
+      if (qIn && document.activeElement !== qIn) qIn.value = q;
+    }
+  }
+
+  /** A paper line was dragged on a chart: move the stop, target, order, or pre-trade bracket preview. */
   onDrag(view, id, price) {
     const acct = this.accountFor(view);
     const [kind, key] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)];
+    if (kind === 'preview') {
+      const sym = view.state.symbol;
+      const rounded = this.roundPrice(sym, price);
+      const f = this.ticketEl.elements;
+      if (key === 'entry') {
+        const px = this.priceOf(view);
+        if (this.ticket.type === 'market' && Number.isFinite(px)) {
+          this.ticket.type = (this.ticket.side === 'buy' ? rounded < px : rounded > px) ? 'limit' : 'stop';
+          if (f?.type) f.type.value = this.ticket.type;
+        }
+        this.ticket.price = rounded;
+        if (f?.price) f.price.value = rounded;
+      } else if (key === 'sl') {
+        this.ticket.useSl = true;
+        this.ticket.sl = rounded;
+        if (f?.useSl) f.useSl.checked = true;
+        if (f?.sl) f.sl.value = rounded;
+      } else if (key === 'tp') {
+        this.ticket.useTp = true;
+        this.ticket.tp = rounded;
+        if (f?.useTp) f.useTp.checked = true;
+        if (f?.tp) f.tp.value = rounded;
+      }
+      this.applyRiskSizing();
+      this.saveTicket();
+      this.updateTicket();
+      this.refresh(true);
+      return;
+    }
     let res;
     if (kind === 'sl' || kind === 'tp') res = acct.setBracket(key, { [kind]: price });
     else if (kind === 'ord') res = acct.modifyOrder(key, { price }, { price: this.priceOf(view), time: this.timeOf(view) });
@@ -385,6 +490,11 @@ export class TradingPanel {
       const vars = { qty: fmtQty(f.qty), symbol: displayTicker(f.symbol), price: fmtPrice(f.price), why };
       if (f.side === 'buy') this.toast(why ? t('trade.toast.boughtWhy', vars) : t('trade.toast.bought', vars));
       else this.toast(why ? t('trade.toast.soldWhy', vars) : t('trade.toast.sold', vars));
+    }
+    if (acct === this.live && acct.trades.length > this.lastLoggedLiveTrades) {
+      const closed = acct.trades.slice(this.lastLoggedLiveTrades);
+      this.lastLoggedLiveTrades = acct.trades.length;
+      for (const tr of closed) this.onClosedTrade?.(tr);
     }
     if (fills.length) this.changed(acct);
     else this.refresh();
@@ -404,8 +514,9 @@ export class TradingPanel {
   }
 
   saveTicket() {
-    const { side, type, qty, useSl, useTp } = this.ticket;
-    store.set('paperTicket', { side, type, qty, useSl, useTp });
+    const { side, type, qty, useSl, useTp, autoRisk, riskPct } = this.ticket;
+    store.set('paperTicket', { side, type, qty, useSl, useTp, autoRisk });
+    if (Number(riskPct) > 0) store.set('paperRiskPct', Number(riskPct));
   }
 
   /** Live prices for every symbol with a paper position or order. */
@@ -432,6 +543,15 @@ export class TradingPanel {
       const acct = this.accountFor(v);
       const sym = v.state.symbol;
       const lines = paperLines(acct, sym);
+      if (this.bracketPreview && this.isOpen && v === active) {
+        const px = this.priceOf(v);
+        const tk = this.ticket;
+        const entry = tk.type === 'market' ? px : Number(tk.price) || px;
+        lines.push(...computeBracketPreviewLines({
+          side: tk.side, type: tk.type, qty: tk.qty, entry,
+          sl: tk.sl, tp: tk.tp, useSl: tk.useSl, useTp: tk.useTp, equity: acct.equity,
+        }));
+      }
       if (!this.evaluate && acct === this.live) for (const l of lines) l.drag = false;
       v.setPaperLines(lines);
       v.setPaperFills(acct.fills.filter((f) => f.symbol === sym).slice(-300));
@@ -625,6 +745,14 @@ export class TradingPanel {
       <div class="tr-sizes"><span class="muted tr-value"></span>${[10, 25, 50, 100].map((p) => `<button type="button" data-size="${p}" title="${esc(t('trade.ticket.ofEquity', { p }))}">${p}%</button>`).join('')}</div>
       <label class="tr-br"><input type="checkbox" name="useSl"${tk.useSl ? ' checked' : ''}><span>${esc(t('trade.sl'))}</span><input name="sl" type="number" step="any" min="0"><small class="tr-risk-sl"></small></label>
       <label class="tr-br"><input type="checkbox" name="useTp"${tk.useTp ? ' checked' : ''}><span>${esc(t('trade.tp'))}</span><input name="tp" type="number" step="any" min="0"><small class="tr-risk-tp"></small></label>
+      <div class="tr-plan-row">
+        <button type="button" class="tb-btn tr-plan-btn${this.bracketPreview ? ' on' : ''}" data-br-preview title="Show draggable Entry, Stop Loss, and Take Profit lines directly on the chart">Drag bracket on chart</button>
+        <label class="tr-autorisk" title="Auto-size quantity from account equity &amp; stop distance">
+          <input type="checkbox" name="autoRisk"${tk.autoRisk ? ' checked' : ''}>
+          <span>Risk</span>
+          <input type="number" name="riskPct" min="0.1" max="25" step="0.1" value="${tk.riskPct ?? 1}">%
+        </label>
+      </div>
       <div class="tr-place-bar"><button type="submit" class="tr-place"></button></div>`;
     this.ticketKey = null;
     this.syncTicket();
@@ -649,6 +777,22 @@ export class TradingPanel {
   }
 
   onTicketClick(e) {
+    if (e.target.closest('[data-br-preview]')) {
+      this.bracketPreview = !this.bracketPreview;
+      if (this.bracketPreview) {
+        this.ticket.useSl = true;
+        this.ticket.useTp = true;
+        const f = this.ticketEl.elements;
+        if (f?.useSl) f.useSl.checked = true;
+        if (f?.useTp) f.useTp.checked = true;
+        this.ticketPrefill(false);
+        this.applyRiskSizing();
+        this.saveTicket();
+      }
+      this.updateTicket();
+      this.refresh(true);
+      return;
+    }
     const side = e.target.closest('[data-side]')?.dataset.side;
     if (side && side !== this.ticket.side) {
       this.ticket.side = side;
@@ -658,7 +802,9 @@ export class TradingPanel {
         b.setAttribute('aria-pressed', String(b.dataset.side === side));
       });
       this.ticketPrefill(true); // stops flip sides with the trade
+      this.applyRiskSizing();
       this.updateTicket();
+      if (this.bracketPreview) this.refresh(true);
       return;
     }
     const size = Number(e.target.closest('[data-size]')?.dataset.size);
@@ -680,8 +826,10 @@ export class TradingPanel {
     this.ticket[name] = type === 'checkbox' ? checked : name === 'type' ? value : value;
     if (name === 'qty' && Number(value) > 0) this.setQty(Number(value));
     if (name === 'type') this.ticketPrefill(false);
-    if (name === 'type' || name === 'useSl' || name === 'useTp' || name === 'qty') this.saveTicket();
+    if (name === 'autoRisk' || name === 'riskPct' || name === 'sl' || name === 'price' || name === 'useSl') this.applyRiskSizing();
+    if (name === 'type' || name === 'useSl' || name === 'useTp' || name === 'qty' || name === 'autoRisk' || name === 'riskPct') this.saveTicket();
     this.updateTicket();
+    if (this.bracketPreview) this.refresh(true);
   }
 
   /** The ticket's live parts: symbol and price, order value, risk and the button label. */
@@ -711,6 +859,11 @@ export class TradingPanel {
     this.ticketEl.querySelector('.tr-risk-sl').className = `tr-risk-sl ${cls(sl)}`;
     this.ticketEl.querySelector('.tr-risk-tp').textContent = tp == null ? '' : `${money(tp, true)}${sl && sl < 0 ? ` · ${fixed(tp / -sl, 1)}R` : ''}`;
     this.ticketEl.querySelector('.tr-risk-tp').className = `tr-risk-tp ${cls(tp)}`;
+    const planBtn = this.ticketEl.querySelector('[data-br-preview]');
+    if (planBtn) {
+      planBtn.classList.toggle('on', this.bracketPreview);
+      planBtn.textContent = this.bracketPreview ? 'Hide chart bracket' : 'Drag bracket on chart';
+    }
     const btn = this.ticketEl.querySelector('.tr-place');
     btn.className = `tr-place ${tk.side}`;
     btn.textContent = t(sideType('trade.ticket.', tk.side, tk.type), { qty: fmtQty(qty) || '', symbol: sym, price: fmtPrice(Number(tk.price)) });

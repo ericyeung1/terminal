@@ -173,6 +173,10 @@ export function createSmartMoneyModule(options: SmartMoneyModuleOptions) {
         const p = provider as MultiChainLiveSignalProvider | null;
         return typeof p?.pullAt === 'function' ? p.pullAt(asOfMs, opts) : Promise.resolve(null);
       },
+      fetchSeries: (symbol, opts) => {
+        const p = provider as MultiChainLiveSignalProvider | null;
+        return typeof p?.pullSeries === 'function' ? p.pullSeries(symbol, opts) : Promise.resolve(null);
+      },
       getWarnings: () => {
         const p = provider as MultiChainLiveSignalProvider | null;
         return typeof p?.getWarnings === 'function' ? p.getWarnings() : [];

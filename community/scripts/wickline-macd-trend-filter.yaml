@@ -1,0 +1,57 @@
+# MACD + Trend Filter (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Multi-output MACD with 200 EMA trend filter in YAML format.
+name: MACD + Trend Filter (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  trendLen: { title: Trend EMA, default: 200, min: 2 }
+  fastLen: { title: MACD fast, default: 12, min: 1 }
+  slowLen: { title: MACD slow, default: 26, min: 2 }
+  signalLen: { title: MACD signal, default: 9, min: 1 }
+  stopLoss: { title: Stop loss %, default: 3, min: 0, step: 0.5 }
+  takeProfit: { title: Take profit %, default: 6, min: 0, step: 0.5 }
+
+indicators:
+  trend:
+    fn: ema
+    source: close
+    length: $trendLen
+  m:
+    fn: macd
+    source: close
+    fast: $fastLen
+    slow: $slowLen
+    signal: $signalLen
+
+plots:
+  - series: trend
+    title: Trend EMA
+    color: "#FF9800"
+    width: 2
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(m.macd, m.signal) and close > trend
+  - id: Short
+    side: short
+    when: crossunder(m.macd, m.signal) and close < trend
+
+closes:
+  - id: Long
+    when: crossunder(m.macd, m.signal)
+  - id: Short
+    when: crossover(m.macd, m.signal)
+
+exits:
+  - stopLoss: $stopLoss
+    takeProfit: $takeProfit

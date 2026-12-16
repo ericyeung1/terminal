@@ -149,7 +149,7 @@ class ScriptEngine {
     const k = key == null || key === '' ? codeKey(src) : `script:${key}`;
     return new Promise((resolve, reject) => {
       // The bars are packed now, so a run that has to wait for a worker still uses the bars of this moment.
-      this.dispatch(k, { id: ++this.seq, code: src, data: packBars(bars, usesUtcTime(src)), inputs, ctx, timeoutMs, resolve, reject });
+      this.dispatch(k, { id: ++this.seq, code: src, data: packBars(bars, usesUtcTime(src) || /schema_version/.test(src)), inputs, ctx, timeoutMs, resolve, reject });
     });
   }
 
@@ -320,314 +320,6 @@ hline(0);
 `,
   },
   {
-    label: t('scr.tpl.emaCross'),
-    code: `// Goes long when the fast EMA crosses above the slow one and short when it crosses below,
-// with a stop loss and a take profit on every trade. Results appear in the Strategy tester.
-strategy('EMA Cross Strategy', { capital: 10000, size: { percent: 100 }, commission: 0.1 });
-
-const fastLength = input('Fast EMA', 12, { min: 1 });
-const slowLength = input('Slow EMA', 26, { min: 1 });
-const stopLoss = input('Stop loss %', 3, { min: 0, step: 0.5 });
-const takeProfit = input('Take profit %', 6, { min: 0, step: 0.5 });
-
-const fast = ta.ema(close, fastLength);
-const slow = ta.ema(close, slowLength);
-plot(fast, { title: 'Fast', color: '#00BCD4' });
-plot(slow, { title: 'Slow', color: '#FF9800' });
-
-strategy.entry('Long', 'long', ta.crossover(fast, slow));
-strategy.entry('Short', 'short', ta.crossunder(fast, slow));
-strategy.exit({ stopLoss, takeProfit });
-`,
-  },
-  {
-    label: t('scr.tpl.rsiMeanReversion'),
-    code: `// Buys when RSI climbs back above the oversold level and sells when it reaches the exit level.
-strategy('RSI Mean Reversion', { overlay: false, commission: 0.1 });
-
-const length = input('RSI length', 14, { min: 2 });
-const oversold = input('Buy when RSI crosses above', 30);
-const exitLevel = input('Sell when RSI reaches', 60);
-const stopLoss = input('Stop loss %', 8, { min: 0, step: 0.5 });
-
-const r = ta.rsi(close, length);
-plot(r, { title: 'RSI', color: '#7E57C2' });
-hline(oversold);
-hline(exitLevel);
-
-strategy.entry('Buy', 'long', ta.crossover(r, oversold));
-strategy.close('Buy', r.map((v) => v >= exitLevel));
-strategy.exit({ stopLoss });
-`,
-  },
-  {
-    label: t('scr.tpl.breakoutTrailing'),
-    code: `// Buys a breakout above the highest high of the last N bars and rides it with a trailing stop.
-strategy('Breakout + Trailing Stop', { commission: 0.1 });
-
-const length = input('Breakout lookback', 20, { min: 2 });
-const trail = input('Trailing stop %', 4, { min: 0.5, step: 0.5 });
-
-// Range of the previous N bars (not including the current one).
-const upper = ta.shift(ta.highest(high, length), 1);
-const lower = ta.shift(ta.lowest(low, length), 1);
-plot(upper, { title: 'Upper', color: '#34B886', style: 'step' });
-plot(lower, { title: 'Lower', color: '#EC5246', style: 'step' });
-
-// Enter only on the bar the signal starts: a signal that stays true would stack entries when Pyramiding is raised.
-const breakout = close.map((c, i) => c > upper[i]);
-strategy.entry('Breakout', 'long', breakout.map((x, i) => x && !breakout[i - 1]));
-strategy.close('Breakout', close.map((c, i) => c < lower[i]));
-strategy.exit({ trailing: trail });
-`,
-  },
-  {
-    label: t('scr.tpl.supertrendTimeStop'),
-    code: `// Enters when Supertrend turns up and exits when it turns down or after a maximum number of bars.
-// It uses strategy.onBar, which runs once per bar, for logic that depends on the open position.
-strategy('Supertrend + Time Stop', { commission: 0.1 });
-
-const factor = input('Factor', 3, { min: 0.5, step: 0.5 });
-const atrLength = input('ATR length', 10, { min: 1 });
-const maxBars = input('Max bars in a trade', 30, { min: 1 });
-
-const st = ta.supertrend(factor, atrLength);
-plot(st.value, { title: 'Supertrend', color: st.direction.map((d) => (d === 1 ? '#34B886' : '#EC5246')) });
-
-strategy.onBar((i, s) => {
-  const turnedUp = st.direction[i] === 1 && st.direction[i - 1] === -1;
-  const turnedDown = st.direction[i] === -1 && st.direction[i - 1] === 1;
-  if (!s.position.side && turnedUp) s.long('Trend');
-  if (s.position.side === 'long' && (turnedDown || s.position.barsInTrade >= maxBars)) s.close();
-});
-`,
-  },
-  {
-    label: t('scr.tpl.goldenCross'),
-    code: `// The classic long-term trend signal: be long while the 50-period SMA is above the 200,
-// and step aside when it falls back below.
-strategy('Golden Cross', { commission: 0.1 });
-
-const fastLength = input('Fast SMA', 50, { min: 1 });
-const slowLength = input('Slow SMA', 200, { min: 2 });
-
-const fast = ta.sma(close, fastLength);
-const slow = ta.sma(close, slowLength);
-plot(fast, { title: 'Fast SMA', color: '#FFB300' });
-plot(slow, { title: 'Slow SMA', color: '#7E57C2', width: 2 });
-
-// Enter only on the bar the signal starts: a signal that stays true would stack entries when Pyramiding is raised.
-const above = fast.map((f, i) => f > slow[i]);
-strategy.entry('Long', 'long', above.map((x, i) => x && !above[i - 1]));
-strategy.close('Long', fast.map((f, i) => f < slow[i]));
-`,
-  },
-  {
-    label: t('scr.tpl.macdTrend'),
-    code: `// Trades MACD signal-line crosses, but only in the direction of the long-term trend:
-// longs above the 200 EMA, shorts below it. Every trade has a stop loss and a take profit.
-strategy('MACD + Trend Filter', { commission: 0.1 });
-
-const trendLength = input('Trend EMA', 200, { min: 2 });
-const fastLength = input('MACD fast', 12, { min: 1 });
-const slowLength = input('MACD slow', 26, { min: 2 });
-const signalLength = input('MACD signal', 9, { min: 1 });
-const stopLoss = input('Stop loss %', 3, { min: 0, step: 0.5 });
-const takeProfit = input('Take profit %', 6, { min: 0, step: 0.5 });
-
-const trend = ta.ema(close, trendLength);
-const { macd, signal } = ta.macd(close, fastLength, slowLength, signalLength);
-plot(trend, { title: 'Trend EMA', color: '#FF9800', width: 2 });
-
-const crossUp = ta.crossover(macd, signal);
-const crossDown = ta.crossunder(macd, signal);
-const aboveTrend = close.map((c, i) => c > trend[i]);
-const belowTrend = close.map((c, i) => c < trend[i]);
-
-strategy.entry('Long', 'long', crossUp.map((x, i) => x && aboveTrend[i]));
-strategy.entry('Short', 'short', crossDown.map((x, i) => x && belowTrend[i]));
-strategy.close('Long', crossDown);
-strategy.close('Short', crossUp);
-strategy.exit({ stopLoss, takeProfit });
-`,
-  },
-  {
-    label: t('scr.tpl.bbMeanReversion'),
-    code: `// Buys when price closes back above the lower Bollinger Band (a stretched move snapping back)
-// and sells when it reaches the middle band.
-strategy('Bollinger Mean Reversion', { commission: 0.1 });
-
-const length = input('Length', 20, { min: 2 });
-const mult = input('StdDev', 2, { min: 0.5, step: 0.1 });
-const stopLoss = input('Stop loss %', 5, { min: 0, step: 0.5 });
-
-const { upper, basis, lower } = ta.bb(close, length, mult);
-const a = plot(upper, { title: 'Upper', color: '#4FA3F7' });
-plot(basis, { title: 'Basis', color: '#FF6D00' });
-const b = plot(lower, { title: 'Lower', color: '#4FA3F7' });
-fill(a, b, { color: 'rgba(79, 163, 247, 0.06)' });
-
-strategy.entry('Long', 'long', ta.crossover(close, lower));
-strategy.close('Long', close.map((c, i) => c >= basis[i]));
-strategy.exit({ stopLoss });
-`,
-  },
-  {
-    label: t('scr.tpl.turtle'),
-    code: `// The Turtle traders' rules: buy a 20-bar high, sell a 10-bar low,
-// and get out if price closes 2 ATRs below the entry.
-strategy('Turtle Breakout', { commission: 0.1 });
-
-const entryLength = input('Entry: highest high of', 20, { min: 2 });
-const exitLength = input('Exit: lowest low of', 10, { min: 2 });
-const atrMult = input('Stop (x ATR)', 2, { min: 0.5, step: 0.5 });
-
-// Channels of the previous bars (not including the current one).
-const upper = ta.shift(ta.highest(high, entryLength), 1);
-const lower = ta.shift(ta.lowest(low, exitLength), 1);
-const atr = ta.atr(20);
-plot(upper, { title: 'Entry channel', color: '#34B886', style: 'step' });
-plot(lower, { title: 'Exit channel', color: '#EC5246', style: 'step' });
-
-// Enter only on the bar the signal starts: a signal that stays true would stack entries when Pyramiding is raised.
-const breakout = close.map((c, i) => c > upper[i]);
-strategy.entry('Long', 'long', breakout.map((x, i) => x && !breakout[i - 1]));
-strategy.close('Long', close.map((c, i) => c < lower[i]));
-strategy.onBar((i, s) => {
-  if (s.position.side === 'long' && close[i] < s.position.avgPrice - atrMult * atr[i]) s.close('Long', { comment: 'ATR stop' });
-});
-`,
-  },
-  {
-    label: t('scr.tpl.rsi2Pullback'),
-    code: `// A short-term pullback system: when price is above its 200 SMA (an uptrend), buy when the
-// 2-period RSI is deeply oversold, and sell as soon as price closes above its 5 SMA.
-strategy('RSI(2) Pullback', { commission: 0.05 });
-
-const rsiLength = input('RSI length', 2, { min: 2 });
-const buyBelow = input('Buy when RSI below', 10, { min: 1, max: 50 });
-const trendLength = input('Trend SMA', 200, { min: 2 });
-const exitLength = input('Exit SMA', 5, { min: 2 });
-
-const r = ta.rsi(close, rsiLength);
-const trend = ta.sma(close, trendLength);
-const exitMa = ta.sma(close, exitLength);
-plot(trend, { title: 'Trend SMA', color: '#7E57C2', width: 2 });
-plot(exitMa, { title: 'Exit SMA', color: '#00BCD4' });
-
-// Enter only on the bar the signal starts: a signal that stays true would stack entries when Pyramiding is raised.
-const setup = close.map((c, i) => c > trend[i] && r[i] < buyBelow);
-strategy.entry('Long', 'long', setup.map((x, i) => x && !setup[i - 1]));
-strategy.close('Long', close.map((c, i) => c > exitMa[i]));
-`,
-  },
-  {
-    label: t('scr.tpl.supertrendAdx'),
-    code: `// Follows Supertrend flips both ways, but only opens a trade when ADX says the market is
-// actually trending (above the threshold). A flip the other way closes the trade.
-strategy('Supertrend + ADX', { commission: 0.1 });
-
-const factor = input('Factor', 3, { min: 0.5, step: 0.5 });
-const atrLength = input('ATR length', 10, { min: 1 });
-const adxLength = input('ADX length', 14, { min: 2 });
-const minAdx = input('Trade when ADX above', 20, { min: 0 });
-
-const st = ta.supertrend(factor, atrLength);
-const { adx } = ta.dmi(adxLength, adxLength);
-plot(st.value, { title: 'Supertrend', color: st.direction.map((d) => (d === 1 ? '#34B886' : '#EC5246')) });
-
-const turnedUp = st.direction.map((d, i) => d === 1 && st.direction[i - 1] === -1);
-const turnedDown = st.direction.map((d, i) => d === -1 && st.direction[i - 1] === 1);
-const trending = adx.map((v) => v > minAdx);
-
-strategy.entry('Long', 'long', turnedUp.map((x, i) => x && trending[i]));
-strategy.entry('Short', 'short', turnedDown.map((x, i) => x && trending[i]));
-strategy.close('Long', turnedDown);
-strategy.close('Short', turnedUp);
-`,
-  },
-  {
-    label: t('scr.tpl.psarFlip'),
-    code: `// Always in the market: long while price is above the Parabolic SAR, short while it is below.
-strategy('Parabolic SAR Flip', { commission: 0.1 });
-
-const start = input('Start', 0.02, { min: 0.001, step: 0.01 });
-const increment = input('Increment', 0.02, { min: 0.001, step: 0.01 });
-const maximum = input('Maximum', 0.2, { min: 0.01, step: 0.05 });
-
-// dir is 1 while the SAR is below price (uptrend) and -1 while it is above.
-const { sar, dir } = ta.psar(start, increment, maximum);
-plot(sar, { title: 'SAR', style: 'dots', color: dir.map((d) => (d === 1 ? '#34B886' : '#EC5246')) });
-
-strategy.entry('Long', 'long', dir.map((d, i) => d === 1 && dir[i - 1] === -1));
-strategy.entry('Short', 'short', dir.map((d, i) => d === -1 && dir[i - 1] === 1));
-`,
-  },
-  {
-    label: t('scr.tpl.stochPullback'),
-    code: `// Buys when the Stochastic turns up from oversold while price is above its 200 EMA,
-// and sells when the Stochastic reaches overbought (or on the stop loss).
-strategy('Stochastic Pullback', { overlay: false, commission: 0.1 });
-
-const kLength = input('%K length', 14, { min: 1 });
-const smooth = input('%K smoothing', 3, { min: 1 });
-const dLength = input('%D length', 3, { min: 1 });
-const trendLength = input('Trend EMA', 200, { min: 2 });
-const oversold = input('Oversold', 20);
-const overbought = input('Overbought', 80);
-const stopLoss = input('Stop loss %', 4, { min: 0, step: 0.5 });
-
-const k = ta.sma(ta.stoch(close, high, low, kLength), smooth);
-const d = ta.sma(k, dLength);
-const trend = ta.ema(close, trendLength);
-plot(k, { title: '%K', color: '#4FA3F7' });
-plot(d, { title: '%D', color: '#FF9800' });
-hline(overbought);
-hline(oversold);
-fill(overbought, oversold, { color: 'rgba(79, 163, 247, 0.06)' });
-
-// %K crossing back above %D, with the Stochastic oversold in the last few bars.
-const turnUp = ta.crossover(k, d);
-const wasOversold = ta.lowest(k, 5).map((v) => v < oversold);
-strategy.entry('Long', 'long', turnUp.map((x, i) => x && wasOversold[i] && close[i] > trend[i]));
-strategy.close('Long', k.map((v) => v > overbought));
-strategy.exit({ stopLoss });
-`,
-  },
-  {
-    label: t('scr.tpl.squeeze'),
-    code: `// Volatility comes in waves: when the Bollinger Bands get as narrow as they have been in a
-// while (a squeeze), trade the first close outside the bands, and ride it with a trailing stop.
-strategy('Squeeze Breakout', { commission: 0.1 });
-
-const length = input('Length', 20, { min: 2 });
-const mult = input('StdDev', 2, { min: 0.5, step: 0.1 });
-const lookback = input('Squeeze: narrowest in (bars)', 60, { min: 5 });
-const window = input('Breakout within (bars)', 10, { min: 1 });
-const trail = input('Trailing stop %', 3, { min: 0.5, step: 0.5 });
-
-const { upper, basis, lower } = ta.bb(close, length, mult);
-const width = upper.map((u, i) => (u - lower[i]) / basis[i]);
-const narrowest = ta.lowest(width, lookback);
-// 1 on bars where the bands were (within 5% of) their narrowest, then "was there one recently?"
-const squeeze = width.map((w, i) => (w <= narrowest[i] * 1.05 ? 1 : 0));
-const recentSqueeze = ta.highest(squeeze, window);
-
-const a = plot(upper, { title: 'Upper', color: '#4FA3F7' });
-plot(basis, { title: 'Basis', color: '#8E8A82' });
-const b = plot(lower, { title: 'Lower', color: '#4FA3F7' });
-fill(a, b, { color: 'rgba(79, 163, 247, 0.06)' });
-marker(squeeze.map((s, i) => s && !squeeze[i - 1]), { position: 'below', shape: 'circle', color: '#FFB300' });
-
-// Enter only on the bar the signal starts: a signal that stays true would stack entries when Pyramiding is raised.
-const up = close.map((c, i) => c > upper[i] && recentSqueeze[i] === 1);
-const down = close.map((c, i) => c < lower[i] && recentSqueeze[i] === 1);
-strategy.entry('Long', 'long', up.map((x, i) => x && !up[i - 1]));
-strategy.entry('Short', 'short', down.map((x, i) => x && !down[i - 1]));
-strategy.exit({ trailing: trail });
-`,
-  },
-  {
     label: t('scr.tpl.rangeBreakout'),
     code: `// Highest high and lowest low of the last N bars, with markers on breakouts.
 indicator('Range Breakout', { overlay: true });
@@ -650,8 +342,96 @@ if (showMarkers) {
 `,
   },
   {
+    label: 'Smart Money Trend & Squeeze (YAML)',
+    code: `# Executes real point-in-time Smart Money derivatives filters (Hyperliquid funding/basis +
+# OKX open interest & top-trader skew) directly in the YAML strategy engine with zero lookahead.
+# Automatically loads historical derivatives for crypto symbols; on equities (where derivatives
+# series are unavailable), falls back to trend/momentum unless requireSmartMoney = 1.
+name: Smart Money Trend & Squeeze (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.06
+  slippage: 0.02
+  fillOn: open
+  maxBars: 72
+
+inputs:
+  triggerLen: { title: Trigger EMA, default: 20, min: 2 }
+  midLen: { title: Mid Trend EMA, default: 50, min: 5 }
+  regimeLen: { title: Regime EMA, default: 200, min: 20 }
+  rsiLen: { title: RSI length, default: 14, min: 2 }
+  requireSmartMoney: { title: "Require Smart Money data (1=strict, 0=fallback)", default: 0, min: 0, max: 1, step: 1 }
+  maxLongFundingApr: { title: Max Long funding APR %, default: 25, min: -50, max: 200, step: 5 }
+  minShortFundingApr: { title: Min Short crowded funding APR %, default: 15, min: -50, max: 200, step: 5 }
+  minLongBias: { title: Min Long Smart Money bias, default: 0, min: -1, max: 1, step: 0.05 }
+  maxShortBias: { title: Max Short Smart Money bias, default: 0, min: -1, max: 1, step: 0.05 }
+  minTopLongRatio: { title: Min Top-Trader L/S ratio (Long), default: 1.05, min: 0.5, max: 3, step: 0.05 }
+  maxTopShortRatio: { title: Max Top-Trader L/S ratio (Short), default: 1.15, min: 0.5, max: 3, step: 0.05 }
+  stopLoss: { title: Stop loss %, default: 2.5, min: 0, step: 0.5 }
+  takeProfit: { title: Take profit %, default: 4.5, min: 0, step: 0.5 }
+
+indicators:
+  ema20:
+    fn: ema
+    source: close
+    length: $triggerLen
+  ema50:
+    fn: ema
+    source: close
+    length: $midLen
+  ema200:
+    fn: ema
+    source: close
+    length: $regimeLen
+  r:
+    fn: rsi
+    source: close
+    length: $rsiLen
+  smReady:
+    expr: smart_money_available == 1
+  smLongOk:
+    expr: (smReady and nz(funding_apr, 0) <= maxLongFundingApr and (isnan(top_trader_ratio) or top_trader_ratio >= minTopLongRatio) and (nz(smart_money_bias, 0) >= minLongBias or nz(funding_apr, 0) <= -5 or nz(oi_change_pct, 0) >= 1.5)) or (!smReady and requireSmartMoney == 0)
+  smShortOk:
+    expr: (smReady and (nz(funding_apr, 0) >= minShortFundingApr or (isfinite(top_trader_ratio) and top_trader_ratio <= maxTopShortRatio) or nz(smart_money_bias, 0) <= maxShortBias)) or (!smReady and requireSmartMoney == 0)
+
+plots:
+  - series: ema20
+    title: EMA 20
+    color: "#00BCD4"
+  - series: ema50
+    title: EMA 50
+    color: "#FF9800"
+  - series: ema200
+    title: EMA 200
+    color: "#AB47BC"
+    width: 2
+
+entries:
+  - id: Long
+    side: long
+    when: ema50 > ema200 and crossover(close, ema20) and r >= 45 and r <= 68 and smLongOk
+  - id: Short
+    side: short
+    when: ema50 < ema200 and crossunder(close, ema20) and r >= 32 and r <= 55 and smShortOk
+
+closes:
+  - id: Long
+    when: crossunder(ema20, ema50) or (smReady and nz(funding_apr, 0) > 60)
+  - id: Short
+    when: crossover(ema20, ema50) or (smReady and nz(funding_apr, 0) < -15)
+
+exits:
+  - stopLoss: $stopLoss
+    takeProfit: $takeProfit
+`,
+  },
+  {
     label: 'EMA Cross (YAML)',
-    code: `# Declarative YAML Backtest Strategy — edit parameters, indicators, and rules directly.
+    code: `# Declarative YAML Backtest Strategy — goes long on fast EMA cross above slow EMA and short on cross below.
 name: EMA Cross (YAML)
 overlay: true
 
@@ -753,6 +533,144 @@ exits:
 `,
   },
   {
+    label: 'Breakout + Trailing Stop (YAML)',
+    code: `# Buys a breakout above the highest high of the last N bars and rides it with a trailing stop.
+name: Breakout + Trailing Stop (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  length: { title: Breakout lookback, default: 20, min: 2 }
+  trail: { title: Trailing stop %, default: 4, min: 0.5, step: 0.5 }
+
+indicators:
+  upper:
+    fn: highest
+    source: high
+    length: $length
+    shift: 1
+  lower:
+    fn: lowest
+    source: low
+    length: $length
+    shift: 1
+
+plots:
+  - series: upper
+    title: Upper
+    color: "#34B886"
+    style: step
+  - series: lower
+    title: Lower
+    color: "#EC5246"
+    style: step
+
+entries:
+  - id: Breakout
+    side: long
+    when: close > upper and not (close[1] > upper[1])
+
+closes:
+  - id: Breakout
+    when: close < lower
+
+exits:
+  - trailing: $trail
+`,
+  },
+  {
+    label: 'Supertrend + Time Stop (YAML)',
+    code: `# Enters when Supertrend turns up and exits when it turns down or after maxBars.
+name: Supertrend + Time Stop (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+  maxBars: $maxBars
+
+inputs:
+  factor: { title: Factor, default: 3, min: 0.5, step: 0.5 }
+  atrLength: { title: ATR length, default: 10, min: 1 }
+  maxBars: { title: Max bars in trade, default: 30, min: 1 }
+
+indicators:
+  st:
+    fn: supertrend
+    factor: $factor
+    length: $atrLength
+
+plots:
+  - series: st.value
+    title: Supertrend
+    color: "#34B886"
+
+entries:
+  - id: Trend
+    side: long
+    when: st.direction == 1 and st.direction[1] == -1
+
+closes:
+  - id: Trend
+    when: st.direction == -1 and st.direction[1] == 1
+`,
+  },
+  {
+    label: 'Golden Cross (YAML)',
+    code: `# Long-term trend system: long when the 50 SMA crosses above the 200 SMA, exit when it drops below.
+name: Golden Cross (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  fastLength: { title: Fast SMA, default: 50, min: 1 }
+  slowLength: { title: Slow SMA, default: 200, min: 2 }
+
+indicators:
+  fast:
+    fn: sma
+    source: close
+    length: $fastLength
+  slow:
+    fn: sma
+    source: close
+    length: $slowLength
+
+plots:
+  - series: fast
+    title: Fast SMA
+    color: "#FFB300"
+  - series: slow
+    title: Slow SMA
+    color: "#7E57C2"
+    width: 2
+
+entries:
+  - id: Long
+    side: long
+    when: fast > slow and not (fast[1] > slow[1])
+
+closes:
+  - id: Long
+    when: fast < slow
+`,
+  },
+  {
     label: 'MACD + Trend Filter (YAML)',
     code: `# Multi-output MACD with 200 EMA trend filter in YAML format.
 name: MACD + Trend Filter (YAML)
@@ -763,6 +681,7 @@ strategy:
   size:
     percent: 100
   commission: 0.1
+  fillOn: open
 
 inputs:
   trendLen: { title: Trend EMA, default: 200, min: 2 }
@@ -807,6 +726,402 @@ closes:
 exits:
   - stopLoss: $stopLoss
     takeProfit: $takeProfit
+`,
+  },
+  {
+    label: 'Bollinger Mean Reversion (YAML)',
+    code: `# Buys when price crosses back above the lower Bollinger Band and exits at the middle band.
+name: Bollinger Mean Reversion (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  length: { title: Length, default: 20, min: 2 }
+  mult: { title: StdDev, default: 2, min: 0.5, step: 0.1 }
+  stopLoss: { title: Stop loss %, default: 5, min: 0, step: 0.5 }
+
+indicators:
+  b:
+    fn: bb
+    source: close
+    length: $length
+    mult: $mult
+
+plots:
+  - id: upperPlot
+    series: b.upper
+    title: Upper
+    color: "#4FA3F7"
+  - series: b.basis
+    title: Basis
+    color: "#FF6D00"
+  - id: lowerPlot
+    series: b.lower
+    title: Lower
+    color: "#4FA3F7"
+
+fills:
+  - from: upperPlot
+    to: lowerPlot
+    color: "rgba(79, 163, 247, 0.06)"
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(close, b.lower)
+
+closes:
+  - id: Long
+    when: close >= b.basis
+
+exits:
+  - stopLoss: $stopLoss
+`,
+  },
+  {
+    label: 'Turtle Breakout (YAML)',
+    code: `# Turtle breakout rules: buy a 20-bar high, exit on a 10-bar low or a 2x ATR protective stop.
+name: Turtle Breakout (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  entryLength: { title: Entry lookback, default: 20, min: 2 }
+  exitLength: { title: Exit lookback, default: 10, min: 2 }
+  atrMult: { title: Stop (x ATR), default: 2, min: 0.5, step: 0.5 }
+
+indicators:
+  upper:
+    fn: highest
+    source: high
+    length: $entryLength
+    shift: 1
+  lower:
+    fn: lowest
+    source: low
+    length: $exitLength
+    shift: 1
+  a:
+    fn: atr
+    length: 20
+  atrStop: "upper - atrMult * a"
+
+plots:
+  - series: upper
+    title: Entry channel
+    color: "#34B886"
+    style: step
+  - series: lower
+    title: Exit channel
+    color: "#EC5246"
+    style: step
+
+entries:
+  - id: Long
+    side: long
+    when: close > upper and not (close[1] > upper[1])
+
+closes:
+  - id: Long
+    when: close < lower
+
+exits:
+  - stopPrice: atrStop
+`,
+  },
+  {
+    label: 'RSI(2) Pullback (YAML)',
+    code: `# Short-term pullback system: above the 200 SMA, buy deeply oversold RSI(2) and exit above the 5 SMA.
+name: RSI(2) Pullback (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.05
+  fillOn: open
+
+inputs:
+  rsiLength: { title: RSI length, default: 2, min: 2 }
+  buyBelow: { title: Buy when RSI below, default: 10, min: 1, max: 50 }
+  trendLength: { title: Trend SMA, default: 200, min: 2 }
+  exitLength: { title: Exit SMA, default: 5, min: 2 }
+
+indicators:
+  r:
+    fn: rsi
+    source: close
+    length: $rsiLength
+  trend:
+    fn: sma
+    source: close
+    length: $trendLength
+  exitMa:
+    fn: sma
+    source: close
+    length: $exitLength
+
+plots:
+  - series: trend
+    title: Trend SMA
+    color: "#7E57C2"
+    width: 2
+  - series: exitMa
+    title: Exit SMA
+    color: "#00BCD4"
+
+entries:
+  - id: Long
+    side: long
+    when: close > trend and r < buyBelow and not (close[1] > trend[1] and r[1] < buyBelow)
+
+closes:
+  - id: Long
+    when: close > exitMa
+`,
+  },
+  {
+    label: 'Supertrend + ADX (YAML)',
+    code: `# Follows Supertrend flips long and short, filtered by ADX trend strength.
+name: Supertrend + ADX (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  factor: { title: Factor, default: 3, min: 0.5, step: 0.5 }
+  atrLength: { title: ATR length, default: 10, min: 1 }
+  adxLength: { title: ADX length, default: 14, min: 2 }
+  minAdx: { title: Trade when ADX above, default: 20, min: 0 }
+
+indicators:
+  st:
+    fn: supertrend
+    factor: $factor
+    length: $atrLength
+  d:
+    fn: dmi
+    diLen: $adxLength
+    adxLen: $adxLength
+
+plots:
+  - series: st.value
+    title: Supertrend
+    color: "#34B886"
+
+entries:
+  - id: Long
+    side: long
+    when: st.direction == 1 and st.direction[1] == -1 and d.adx > minAdx
+  - id: Short
+    side: short
+    when: st.direction == -1 and st.direction[1] == 1 and d.adx > minAdx
+
+closes:
+  - id: Long
+    when: st.direction == -1 and st.direction[1] == 1
+  - id: Short
+    when: st.direction == 1 and st.direction[1] == -1
+`,
+  },
+  {
+    label: 'Parabolic SAR Flip (YAML)',
+    code: `# Always-in trend follower: long when Parabolic SAR flips below price, short when it flips above.
+name: Parabolic SAR Flip (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  start: { title: Start, default: 0.02, min: 0.001, step: 0.01 }
+  increment: { title: Increment, default: 0.02, min: 0.001, step: 0.01 }
+  maximum: { title: Maximum, default: 0.2, min: 0.01, step: 0.05 }
+
+indicators:
+  p:
+    fn: psar
+    start: $start
+    increment: $increment
+    maximum: $maximum
+
+plots:
+  - series: p.sar
+    title: SAR
+    style: dots
+    color: "#34B886"
+
+entries:
+  - id: Long
+    side: long
+    when: p.dir == 1 and p.dir[1] == -1
+  - id: Short
+    side: short
+    when: p.dir == -1 and p.dir[1] == 1
+`,
+  },
+  {
+    label: 'Stochastic Pullback (YAML)',
+    code: `# Buys Stochastic oversold %K/%D cross above the 200 EMA and exits on overbought or stop loss.
+name: Stochastic Pullback (YAML)
+overlay: false
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  kLength: { title: "%K length", default: 14, min: 1 }
+  smooth: { title: "%K smoothing", default: 3, min: 1 }
+  dLength: { title: "%D length", default: 3, min: 1 }
+  trendLength: { title: Trend EMA, default: 200, min: 2 }
+  oversold: { title: Oversold, default: 20 }
+  overbought: { title: Overbought, default: 80 }
+  stopLoss: { title: Stop loss %, default: 4, min: 0, step: 0.5 }
+
+indicators:
+  s:
+    fn: stoch
+    k: $kLength
+    smooth: $smooth
+    d: $dLength
+  trend:
+    fn: ema
+    source: close
+    length: $trendLength
+  lowK:
+    fn: lowest
+    source: s.k
+    length: 5
+
+plots:
+  - series: s.k
+    title: "%K"
+    color: "#4FA3F7"
+  - series: s.d
+    title: "%D"
+    color: "#FF9800"
+
+hlines:
+  - price: $overbought
+    color: "#EC5246"
+  - price: $oversold
+    color: "#34B886"
+
+fills:
+  - from: $overbought
+    to: $oversold
+    color: "rgba(79, 163, 247, 0.06)"
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(s.k, s.d) and lowK < oversold and close > trend
+
+closes:
+  - id: Long
+    when: s.k > overbought
+
+exits:
+  - stopLoss: $stopLoss
+`,
+  },
+  {
+    label: 'Squeeze Breakout (YAML)',
+    code: `# Bollinger volatility squeeze breakout with trailing stop.
+name: Squeeze Breakout (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  length: { title: Length, default: 20, min: 2 }
+  mult: { title: StdDev, default: 2, min: 0.5, step: 0.1 }
+  lookback: { title: "Squeeze: narrowest in (bars)", default: 60, min: 5 }
+  win: { title: "Breakout within (bars)", default: 10, min: 1 }
+  trail: { title: Trailing stop %, default: 3, min: 0.5, step: 0.5 }
+
+indicators:
+  b:
+    fn: bb
+    source: close
+    length: $length
+    mult: $mult
+  width: "(b.upper - b.lower) / b.basis"
+  narrowest:
+    fn: lowest
+    source: width
+    length: $lookback
+  sqFlag: "iff(width <= narrowest * 1.05, 1, 0)"
+  recentSqueeze:
+    fn: highest
+    source: sqFlag
+    length: $win
+
+plots:
+  - id: upperPlot
+    series: b.upper
+    title: Upper
+    color: "#4FA3F7"
+  - series: b.basis
+    title: Basis
+    color: "#8E8A82"
+  - id: lowerPlot
+    series: b.lower
+    title: Lower
+    color: "#4FA3F7"
+
+fills:
+  - from: upperPlot
+    to: lowerPlot
+    color: "rgba(79, 163, 247, 0.06)"
+
+markers:
+  - when: sqFlag == 1 and sqFlag[1] == 0
+    position: below
+    shape: circle
+    color: "#FFB300"
+
+entries:
+  - id: Long
+    side: long
+    when: close > b.upper and recentSqueeze == 1 and not (close[1] > b.upper[1] and recentSqueeze[1] == 1)
+  - id: Short
+    side: short
+    when: close < b.lower and recentSqueeze == 1 and not (close[1] < b.lower[1] and recentSqueeze[1] == 1)
+
+exits:
+  - trailing: $trail
 `,
   },
   {
@@ -928,83 +1243,62 @@ validation:
 `,
   },
   {
-    label: 'Smart Money Trend & Squeeze (YAML)',
-    code: `# Backtested HTF Trend + EMA20 Reclaim/Loss Strategy (pair with Smart Money panel confluence).
-# Smart Money filter checklist before executing live/replay signals:
-#   LONG:  Positive/neutral trend + Negative funding (< -5% APR) or rising OI + Top-Trader skew >= 1.25 (avoid > +30% crowded longs)
-#   SHORT: Downtrend regime + Crowded funding (> +20% APR) or short-squeeze exhaustion + Top-Trader skew <= 0.80
-name: Smart Money Trend & Squeeze (YAML)
-overlay: true
-
-strategy:
-  capital: 10000
-  size:
-    percent: 100
-  commission: 0.06
-  fillOn: open
-  maxBars: 72
-
-inputs:
-  triggerLen: { title: Trigger EMA, default: 20, min: 2 }
-  midLen: { title: Mid Trend EMA, default: 50, min: 5 }
-  regimeLen: { title: Regime EMA, default: 200, min: 20 }
-  rsiLen: { title: RSI length, default: 14, min: 2 }
-  volLen: { title: Volume SMA, default: 20, min: 2 }
-  volMult: { title: Min volume multiple (0=off), default: 0, min: 0, step: 0.05 }
-  stopLoss: { title: Stop loss %, default: 2.5, min: 0, step: 0.5 }
-  takeProfit: { title: Take profit %, default: 4.5, min: 0, step: 0.5 }
-
-indicators:
-  ema20:
-    fn: ema
-    source: close
-    length: $triggerLen
-  ema50:
-    fn: ema
-    source: close
-    length: $midLen
-  ema200:
-    fn: ema
-    source: close
-    length: $regimeLen
-  r:
-    fn: rsi
-    source: close
-    length: $rsiLen
-  volSma:
-    fn: sma
-    source: volume
-    length: $volLen
-
-plots:
-  - series: ema20
-    title: EMA 20
-    color: "#00BCD4"
-  - series: ema50
-    title: EMA 50
-    color: "#FF9800"
-  - series: ema200
-    title: EMA 200
-    color: "#AB47BC"
-    width: 2
-
-entries:
-  - id: Long
-    side: long
-    when: ema50 > ema200 and crossover(close, ema20) and r >= 45 and r <= 68 and (volMult <= 0 or volSma == 0 or volume >= volSma * volMult)
-  - id: Short
-    side: short
-    when: ema50 < ema200 and crossunder(close, ema20) and r >= 32 and r <= 55 and (volMult <= 0 or volSma == 0 or volume >= volSma * volMult)
-
-closes:
-  - id: Long
-    when: crossunder(ema20, ema50)
-  - id: Short
-    when: crossover(ema20, ema50)
-
-exits:
-  - stopLoss: $stopLoss
-    takeProfit: $takeProfit
+    label: 'Schema V2: EMA + RSI + VWAP (JSON)',
+    code: `{
+  "schema_version": "2.0",
+  "name": "EMA + RSI + VWAP (Schema V2)",
+  "description": "pandas-ta + VectorBT parity strategy with deterministic aliases, boolean rule tree, and Colab OOS metadata.",
+  "overlay": true,
+  "indicators": [
+    { "kind": "ema", "source": "close", "length": 9 },
+    { "kind": "ema", "source": "close", "length": 21 },
+    { "kind": "rsi", "source": "close", "length": 14 },
+    { "kind": "vwap", "anchor": "D" }
+  ],
+  "execution": {
+    "freq": "15m",
+    "session": "rth",
+    "fill_timing": "next_open",
+    "capital": 10000,
+    "size": { "percent": 100 },
+    "fees_pct": 0.05,
+    "slippage_pct": 0.02
+  },
+  "risk": {
+    "sl_stop": 0.02,
+    "tp_stop": 0.05,
+    "ts_stop": 0.03
+  },
+  "rules": {
+    "long_entry": {
+      "and": [
+        { "op": "cross_above", "left": "EMA_9", "right": "EMA_21" },
+        { "op": ">", "left": "close", "right": "VWAP_D" },
+        { "op": "between", "left": "RSI_14", "min": 45, "max": 70 }
+      ]
+    },
+    "long_exit": {
+      "or": [
+        { "op": "cross_below", "left": "EMA_9", "right": "EMA_21" },
+        { "op": ">", "left": "RSI_14", "right": 78 }
+      ]
+    }
+  },
+  "plots": [
+    { "series": "EMA_9", "title": "EMA 9", "color": "#00BCD4" },
+    { "series": "EMA_21", "title": "EMA 21", "color": "#FF9800" },
+    { "series": "VWAP_D", "title": "VWAP", "color": "#AB47BC" }
+  ],
+  "backtest_meta": {
+    "engine": "vectorbt",
+    "oos": true,
+    "sharpe": 1.65,
+    "max_drawdown_pct": 8.4,
+    "win_rate_pct": 56.2,
+    "trade_count": 48,
+    "date_range": { "start": "2024-01-01", "end": "2025-12-31" }
+  }
+}
 `,
   },
 ].map((tpl) => ({ ...tpl, name: isStrategyCode(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));

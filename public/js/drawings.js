@@ -42,23 +42,40 @@ export const SYMBOL_SIZE = { min: 8, max: 64, default: 14 };
 export const isSymbol = (type) => !!TOOLS[type]?.symbol;
 
 /**
- * Anchored VWAP: from the bar at index `from` on, the running average of each bar's typical price
- * (high + low + close) / 3 weighted by its volume. Bars without volume (forex, indices) all count
- * the same, so it's still a useful average there. Returns one value per bar from `from` on.
+ * Anchored VWAP with ±1σ and ±2σ volume-weighted standard deviation bands from bar `from` onward.
  */
-export function anchoredVwap(bars, from) {
-  const out = [];
-  if (from < 0 || from >= bars.length) return out;
+export function anchoredVwapWithBands(bars, from) {
+  const values = [];
+  const std = [];
+  const upper1 = [];
+  const lower1 = [];
+  const upper2 = [];
+  const lower2 = [];
+  if (from < 0 || from >= bars.length) return { values, std, upper1, lower1, upper2, lower2 };
   const anyVolume = bars.slice(from).some((b) => b.volume > 0);
-  let pv = 0, v = 0;
+  let pv = 0, pv2 = 0, v = 0;
   for (let i = from; i < bars.length; i++) {
     const b = bars[i];
+    const tp = (b.high + b.low + b.close) / 3;
     const w = anyVolume ? (b.volume > 0 ? b.volume : 0) : 1;
-    pv += ((b.high + b.low + b.close) / 3) * w;
+    pv += tp * w;
+    pv2 += tp * tp * w;
     v += w;
-    out.push(v > 0 ? pv / v : (b.high + b.low + b.close) / 3);
+    const mean = v > 0 ? pv / v : tp;
+    const variance = v > 0 ? Math.max(0, pv2 / v - mean * mean) : 0;
+    const sd = Math.sqrt(variance);
+    values.push(mean);
+    std.push(sd);
+    upper1.push(mean + sd);
+    lower1.push(mean - sd);
+    upper2.push(mean + 2 * sd);
+    lower2.push(mean - 2 * sd);
   }
-  return out;
+  return { values, std, upper1, lower1, upper2, lower2 };
+}
+
+export function anchoredVwap(bars, from) {
+  return anchoredVwapWithBands(bars, from).values;
 }
 
 /** Magnet: off, weak (snaps to a bar's open/high/low/close when the pointer is near) or strong (always). */
@@ -544,13 +561,14 @@ export class DrawingLayer {
     return Math.round(b[i].time + f * (b[i + 1].time - b[i].time));
   }
 
-  /** An anchored VWAP's bar index and values (kept while the bars and the anchor stay the same). */
+  /** An anchored VWAP's bar index, values, and ±1σ/±2σ bands (cached while bars and anchor match). */
   _vwap(d) {
     const bars = this.bars, n = bars.length;
     const from = Math.max(0, Math.round(this.logicalFromTime(d.p1.time)));
     const key = `${from}|${n}|${n ? bars[n - 1].time : 0}|${n ? bars[n - 1].close : 0}|${n ? bars[0].time : 0}`;
     if (d._vwapKey !== key || d._vwapBars !== bars) {
-      Object.defineProperty(d, '_vwapCache', { value: { from, values: anchoredVwap(bars, from) }, writable: true, configurable: true, enumerable: false });
+      const calc = anchoredVwapWithBands(bars, from);
+      Object.defineProperty(d, '_vwapCache', { value: { from, ...calc }, writable: true, configurable: true, enumerable: false });
       Object.defineProperty(d, '_vwapKey', { value: key, writable: true, configurable: true, enumerable: false });
       Object.defineProperty(d, '_vwapBars', { value: bars, writable: true, configurable: true, enumerable: false });
     }
@@ -997,13 +1015,51 @@ export class DrawingLayer {
       case 'hline': line(0, y1, size.width, y1); break;
       case 'hray': if (x1 != null) line(x1, y1, size.width, y1); break;
       case 'avwap': {
-        // The line from the anchor bar to the newest one, drawn only where it's on screen.
-        const { from, values } = this._vwap(d);
+        // The line from the anchor bar to the newest one, plus optional ±1σ / ±2σ standard deviation bands.
+        const { from, values, upper1, lower1, upper2, lower2 } = this._vwap(d);
         if (!values.length) break;
         const ts = this.chart.timeScale();
         const range = ts.getVisibleLogicalRange?.();
         const lo = Math.max(0, Math.floor((range?.from ?? from) - from) - 1);
         const hi = Math.min(values.length - 1, Math.ceil((range?.to ?? from + values.length) - from) + 1);
+
+        const trace = (arr) => {
+          const pts = [];
+          for (let i = lo; i <= hi; i++) {
+            const px = ts.logicalToCoordinate(from + i), py = this._y(arr[i]);
+            if (px != null && py != null) pts.push([px, py]);
+          }
+          return pts;
+        };
+
+        if (d.bands !== false) {
+          const u1 = trace(upper1), l1 = trace(lower1);
+          const u2 = trace(upper2), l2 = trace(lower2);
+          ctx.save();
+          if (u1.length > 1 && l1.length === u1.length) {
+            ctx.beginPath();
+            u1.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+            for (let k = l1.length - 1; k >= 0; k--) ctx.lineTo(l1[k][0], l1[k][1]);
+            ctx.closePath();
+            ctx.fillStyle = rgba(d.color, 0.08);
+            ctx.fill();
+          }
+          const drawBand = (pts, alpha, dash) => {
+            if (pts.length < 2) return;
+            ctx.beginPath();
+            pts.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+            ctx.strokeStyle = rgba(d.color, alpha);
+            ctx.lineWidth = 1;
+            ctx.setLineDash(dash);
+            ctx.stroke();
+          };
+          drawBand(u1, 0.55, [4, 3]);
+          drawBand(l1, 0.55, [4, 3]);
+          drawBand(u2, 0.35, [2, 3]);
+          drawBand(l2, 0.35, [2, 3]);
+          ctx.restore();
+        }
+
         ctx.beginPath();
         let started = false, lx = null, ly = null;
         for (let i = lo; i <= hi; i++) {

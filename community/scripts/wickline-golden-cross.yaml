@@ -1,0 +1,45 @@
+# Golden Cross (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Long-term trend system: long when the 50 SMA crosses above the 200 SMA, exit when it drops below.
+name: Golden Cross (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  fastLength: { title: Fast SMA, default: 50, min: 1 }
+  slowLength: { title: Slow SMA, default: 200, min: 2 }
+
+indicators:
+  fast:
+    fn: sma
+    source: close
+    length: $fastLength
+  slow:
+    fn: sma
+    source: close
+    length: $slowLength
+
+plots:
+  - series: fast
+    title: Fast SMA
+    color: "#FFB300"
+  - series: slow
+    title: Slow SMA
+    color: "#7E57C2"
+    width: 2
+
+entries:
+  - id: Long
+    side: long
+    when: fast > slow and not (fast[1] > slow[1])
+
+closes:
+  - id: Long
+    when: fast < slow

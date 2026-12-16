@@ -1,0 +1,68 @@
+# Stochastic Pullback (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Buys Stochastic oversold %K/%D cross above the 200 EMA and exits on overbought or stop loss.
+name: Stochastic Pullback (YAML)
+overlay: false
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  kLength: { title: "%K length", default: 14, min: 1 }
+  smooth: { title: "%K smoothing", default: 3, min: 1 }
+  dLength: { title: "%D length", default: 3, min: 1 }
+  trendLength: { title: Trend EMA, default: 200, min: 2 }
+  oversold: { title: Oversold, default: 20 }
+  overbought: { title: Overbought, default: 80 }
+  stopLoss: { title: Stop loss %, default: 4, min: 0, step: 0.5 }
+
+indicators:
+  s:
+    fn: stoch
+    k: $kLength
+    smooth: $smooth
+    d: $dLength
+  trend:
+    fn: ema
+    source: close
+    length: $trendLength
+  lowK:
+    fn: lowest
+    source: s.k
+    length: 5
+
+plots:
+  - series: s.k
+    title: "%K"
+    color: "#4FA3F7"
+  - series: s.d
+    title: "%D"
+    color: "#FF9800"
+
+hlines:
+  - price: $overbought
+    color: "#EC5246"
+  - price: $oversold
+    color: "#34B886"
+
+fills:
+  - from: $overbought
+    to: $oversold
+    color: "rgba(79, 163, 247, 0.06)"
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(s.k, s.d) and lowK < oversold and close > trend
+
+closes:
+  - id: Long
+    when: s.k > overbought
+
+exits:
+  - stopLoss: $stopLoss

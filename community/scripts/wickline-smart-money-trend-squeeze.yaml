@@ -1,0 +1,87 @@
+# Smart Money Trend & Squeeze (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Executes real point-in-time Smart Money derivatives filters (Hyperliquid funding/basis +
+# OKX open interest & top-trader skew) directly in the YAML strategy engine with zero lookahead.
+# Automatically loads historical derivatives for crypto symbols; on equities (where derivatives
+# series are unavailable), falls back to trend/momentum unless requireSmartMoney = 1.
+name: Smart Money Trend & Squeeze (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.06
+  slippage: 0.02
+  fillOn: open
+  maxBars: 72
+
+inputs:
+  triggerLen: { title: Trigger EMA, default: 20, min: 2 }
+  midLen: { title: Mid Trend EMA, default: 50, min: 5 }
+  regimeLen: { title: Regime EMA, default: 200, min: 20 }
+  rsiLen: { title: RSI length, default: 14, min: 2 }
+  requireSmartMoney: { title: "Require Smart Money data (1=strict, 0=fallback)", default: 0, min: 0, max: 1, step: 1 }
+  maxLongFundingApr: { title: Max Long funding APR %, default: 25, min: -50, max: 200, step: 5 }
+  minShortFundingApr: { title: Min Short crowded funding APR %, default: 15, min: -50, max: 200, step: 5 }
+  minLongBias: { title: Min Long Smart Money bias, default: 0, min: -1, max: 1, step: 0.05 }
+  maxShortBias: { title: Max Short Smart Money bias, default: 0, min: -1, max: 1, step: 0.05 }
+  minTopLongRatio: { title: Min Top-Trader L/S ratio (Long), default: 1.05, min: 0.5, max: 3, step: 0.05 }
+  maxTopShortRatio: { title: Max Top-Trader L/S ratio (Short), default: 1.15, min: 0.5, max: 3, step: 0.05 }
+  stopLoss: { title: Stop loss %, default: 2.5, min: 0, step: 0.5 }
+  takeProfit: { title: Take profit %, default: 4.5, min: 0, step: 0.5 }
+
+indicators:
+  ema20:
+    fn: ema
+    source: close
+    length: $triggerLen
+  ema50:
+    fn: ema
+    source: close
+    length: $midLen
+  ema200:
+    fn: ema
+    source: close
+    length: $regimeLen
+  r:
+    fn: rsi
+    source: close
+    length: $rsiLen
+  smReady:
+    expr: smart_money_available == 1
+  smLongOk:
+    expr: (smReady and nz(funding_apr, 0) <= maxLongFundingApr and (isnan(top_trader_ratio) or top_trader_ratio >= minTopLongRatio) and (nz(smart_money_bias, 0) >= minLongBias or nz(funding_apr, 0) <= -5 or nz(oi_change_pct, 0) >= 1.5)) or (!smReady and requireSmartMoney == 0)
+  smShortOk:
+    expr: (smReady and (nz(funding_apr, 0) >= minShortFundingApr or (isfinite(top_trader_ratio) and top_trader_ratio <= maxTopShortRatio) or nz(smart_money_bias, 0) <= maxShortBias)) or (!smReady and requireSmartMoney == 0)
+
+plots:
+  - series: ema20
+    title: EMA 20
+    color: "#00BCD4"
+  - series: ema50
+    title: EMA 50
+    color: "#FF9800"
+  - series: ema200
+    title: EMA 200
+    color: "#AB47BC"
+    width: 2
+
+entries:
+  - id: Long
+    side: long
+    when: ema50 > ema200 and crossover(close, ema20) and r >= 45 and r <= 68 and smLongOk
+  - id: Short
+    side: short
+    when: ema50 < ema200 and crossunder(close, ema20) and r >= 32 and r <= 55 and smShortOk
+
+closes:
+  - id: Long
+    when: crossunder(ema20, ema50) or (smReady and nz(funding_apr, 0) > 60)
+  - id: Short
+    when: crossover(ema20, ema50) or (smReady and nz(funding_apr, 0) < -15)
+
+exits:
+  - stopLoss: $stopLoss
+    takeProfit: $takeProfit

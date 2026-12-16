@@ -8,6 +8,7 @@ import { TimeframeBar, IntervalBox } from './timeframe-ui.js';
 import { INDICATORS, CATEGORIES, categoryLabel } from './indicators.js';
 import {
   ChartView, normalizeChartState, cloneChartState, closeSettings, settingsOpen, CHART_TYPES, templates,
+  eventMarkersEnabled, setEventMarkersEnabled,
 } from './chart-view.js';
 import { indicatorTemplateOf, indicatorsFromTemplate, layoutSnapshot } from './templates.js';
 import { savedListHtml, bindSavedList } from './saved-list.js';
@@ -37,7 +38,9 @@ import { cleanList, isSection, sectionName, symbolsOf, addSection, renameSection
 import { insertIntoSection } from './watchlist-layout.js';
 import { MarketBrowser } from './market-browser.js';
 import { MARKET_GROUPS } from './markets.js';
-import { AlertManager, CONDITIONS, alertText, chime } from './alerts.js';
+import { AlertManager, CONDITIONS, alertText, chime, isPriceCondition, needsThreshold, sendAlertWebhook } from './alerts.js';
+import { TradeJournal } from './trade-journal.js';
+import { downloadWorkspaceBackup, parseWorkspaceBackup, applyWorkspaceBackup } from './workspace-backup.js';
 import { alertLineStyle } from './alert-line-style.js';
 import { ScriptEditor } from './script-editor.js';
 import { StrategyTester } from './strategy-tester.js';
@@ -241,10 +244,17 @@ function createView(state) {
       }
       trading.onViewChange(x);
     },
-    onStrategy: (x, entry) => tester.onResult(x, entry),
+    onStrategy: (x, entry) => {
+      tester.onResult(x, entry);
+      if (!x.replay) alerts.checkStrategySignal(x.state.symbol, entry, x.bars);
+    },
     onAlpacaKey: () => openAlpacaKey(),
     onStatus: (x) => { if (x === activeView) syncStatus(); },
-    onUpdate: (x) => { if (x === activeView) syncTitle(); trading.onChartUpdate(x); },
+    onUpdate: (x) => {
+      if (x === activeView) syncTitle();
+      trading.onChartUpdate(x);
+      if (!x.replay) alerts.checkBars(x.state.symbol, x.bars);
+    },
     onLoad: (x) => multiReplay?.onViewLoaded(x),
     onReplayAction: (x, action, payload) => multiReplay?.handleAction(x, action, payload),
     onReplay: (x, event, payload) => {
@@ -586,7 +596,7 @@ const topbar = $('.topbar');
 const HEADER_STEPS = ['hdr-1', 'hdr-2', 'hdr-3', 'hdr-4', 'hdr-5', 'hdr-6'];
 // If icons alone still don't fit, these move into the "⋯" menu, right-most first. The symbol,
 // timeframes and chart type always stay on the bar.
-const OVERFLOW = ['fg-btn', 'wl-btn', 'shot-btn', 'pop-btn', 'theme-btn', 'appearance-btn', 'settings-btn', 'log-btn', 'ext-btn', 'goto-btn',
+const OVERFLOW = ['fg-btn', 'wl-btn', 'shot-btn', 'pop-btn', 'settings-btn', 'log-btn', 'ext-btn', 'goto-btn',
   'redo-btn', 'undo-btn',
   'layout-btn', 'alert-btn', 'tr-btn', 'rp-btn', 'tools-btn', 'ed-btn', 'ind-btn', 'compare-btn'];
 const toolsBtn = $('#tools-btn');
@@ -838,6 +848,10 @@ function openSettings() {
   $('#set-updates-row').hidden = !IS_DESKTOP;
   $('#set-updates').checked = store.get('updateCheck', true) !== false;
   $('#set-fg').checked = fearGreed.visible;
+  const evBox = $('#set-events');
+  if (evBox) evBox.checked = eventMarkersEnabled();
+  const bkStat = $('#set-backup-status');
+  if (bkStat) { bkStat.hidden = true; bkStat.textContent = ''; }
   // The running version, for bug reports (the desktop app and `npm start`; a static site has no server to ask).
   const ver = $('#set-version');
   ver.hidden = true;
@@ -856,6 +870,7 @@ function openSettings() {
     ? (IS_DESKTOP ? t('app.set.modeDesktop') : t('app.set.modeServer'))
     : t('app.set.modeStatic');
   openProxySettings(isStatic);
+  renderAppearance();
   settingsModal.hidden = false;
   (isStatic ? $('#set-td-key') : $('#set-lang')).focus();
 }
@@ -979,14 +994,70 @@ $('#set-test').addEventListener('click', async () => {
 });
 $('#settings-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const proxyChanged = !!(desktopApi && proxyLoaded && (
+    $('#set-proxy-mode').value !== proxyLoaded.mode
+    || $('#set-proxy-server').value.trim() !== proxyLoaded.server
+  ));
   if (!(await saveProxySettings())) return;
-  settings.set('tdKey', $('#set-td-key').value.trim());
-  settings.set('tdRate', Math.max(1, Math.round(Number($('#set-td-rate').value) || 8)));
-  settings.set('apiBase', $('#set-api').value.trim());
-  setLang($('#set-lang').value || null); // '' = follow the system
+  const nextTdKey = $('#set-td-key').value.trim();
+  const nextTdRate = Math.max(1, Math.round(Number($('#set-td-rate').value) || 8));
+  const nextApiBase = $('#set-api').value.trim();
+  const nextLang = $('#set-lang').value || null; // '' = follow the system
+  const needsReload = proxyChanged
+    || nextTdKey !== settings.tdKey
+    || nextTdRate !== settings.tdRate
+    || nextApiBase !== settings.apiBase
+    || nextLang !== (savedLang() ?? null);
+  settings.set('tdKey', nextTdKey);
+  settings.set('tdRate', nextTdRate);
+  settings.set('apiBase', nextApiBase);
+  setLang(nextLang);
   fearGreed.setVisible($('#set-fg').checked);
+  const evBox = $('#set-events');
+  if (evBox) setEventMarkersEnabled(evBox.checked);
   settingsModal.hidden = true;
-  location.reload(); // simplest way to reconnect every chart with the new sources
+  if (needsReload) location.reload(); // only reload when data sources, proxy, or language changed
+});
+
+$('#set-backup-export')?.addEventListener('click', () => {
+  const { summary } = downloadWorkspaceBackup();
+  const st = $('#set-backup-status');
+  if (st) {
+    st.textContent = `Exported ${summary.totalKeys} workspace entries (${summary.drawings} charts with drawings, ${summary.scripts} scripts, ${summary.alerts} alerts, ${summary.journal} journal trades).`;
+    st.className = 'form-note set-status ok';
+    st.hidden = false;
+  }
+});
+
+$('#set-backup-import')?.addEventListener('click', () => {
+  const input = $('#set-backup-file');
+  if (input) { input.value = ''; input.click(); }
+});
+
+$('#set-backup-file')?.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const st = $('#set-backup-status');
+  try {
+    const text = await file.text();
+    const res = parseWorkspaceBackup(text);
+    if (!res.ok) {
+      if (st) { st.textContent = res.error; st.className = 'form-note set-status bad'; st.hidden = false; }
+      return;
+    }
+    const mode = $('#set-backup-mode')?.value === 'replace' ? 'replace' : 'merge';
+    const sum = res.summary;
+    const msg = `${mode === 'replace' ? 'Replace your entire workspace' : 'Merge into your current workspace'} with ${sum.totalKeys} entries (${sum.drawings} drawing sets, ${sum.scripts} scripts, ${sum.alerts} alerts, ${sum.journal} journal trades)? The page will reload to apply.`;
+    if (!await askConfirm(msg, { ok: mode === 'replace' ? 'Replace & reload' : 'Merge & reload', danger: mode === 'replace' })) return;
+    const applied = applyWorkspaceBackup(res.backup, { mode });
+    if (!applied.ok) {
+      if (st) { st.textContent = applied.error; st.className = 'form-note set-status bad'; st.hidden = false; }
+      return;
+    }
+    location.reload();
+  } catch (err) {
+    if (st) { st.textContent = err?.message || 'Could not read backup file.'; st.className = 'form-note set-status bad'; st.hidden = false; }
+  }
 });
 
 function syncStatus() {
@@ -1089,11 +1160,10 @@ function applyTheme(name) {
   document.documentElement.dataset.theme = name;
   store.set('theme', name);
   applyAppearance();
-  if (!appearModal.hidden) renderAppearance();
+  if (!settingsModal.hidden) renderAppearance();
 }
-$('#theme-btn').addEventListener('click', () => applyTheme(currentMode() === 'light' ? 'dark' : 'light'));
 
-const appearModal = $('#appearance-modal');
+const setAppearanceEl = $('#set-appearance');
 function syncStyleSwitchUI() {
   const cur = uiStyle();
   for (const b of document.querySelectorAll('[data-ui-style-pick]')) {
@@ -1102,8 +1172,17 @@ function syncStyleSwitchUI() {
     b.setAttribute('aria-pressed', String(on));
   }
 }
+function syncThemeSwitchUI() {
+  const cur = currentMode();
+  for (const b of document.querySelectorAll('[data-theme-pick]')) {
+    const on = b.dataset.themePick === cur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
+}
 function renderAppearance() {
   syncStyleSwitchUI();
+  syncThemeSwitchUI();
   const mode = currentMode();
   $('#appear-presets').innerHTML = Object.entries(PRESETS).map(([id, p]) => {
     const c = p[mode];
@@ -1115,7 +1194,6 @@ function renderAppearance() {
   const custom = isCustomized(mode);
   const editing = { mode: mode === 'dark' ? t('theme.mode.dark') : t('theme.mode.light'), preset: PRESETS[presetId()].name };
   $('#appear-mode-label').textContent = custom ? t('theme.editingCustom', editing) : t('theme.editing', editing);
-  $('#appear-mode-switch').textContent = mode === 'dark' ? t('theme.editLight') : t('theme.editDark');
   $('#appear-reset').hidden = !custom;
   const p = palette(mode);
   let group = '';
@@ -1125,13 +1203,12 @@ function renderAppearance() {
       <code>${p[f.key]}</code></label>`;
   }).join('');
 }
-function openAppearance() {
-  renderAppearance();
-  appearModal.hidden = false;
-}
-$('#appearance-btn').addEventListener('click', openAppearance);
-appearModal.addEventListener('click', (e) => {
-  if (e.target === appearModal || e.target.closest('.close, .appear-done')) { appearModal.hidden = true; return; }
+setAppearanceEl?.addEventListener('click', (e) => {
+  const themeBtn = e.target.closest('[data-theme-pick]');
+  if (themeBtn) {
+    applyTheme(themeBtn.dataset.themePick);
+    return;
+  }
   const styleBtn = e.target.closest('[data-ui-style-pick]');
   if (styleBtn) {
     setUiStyle(styleBtn.dataset.uiStylePick);
@@ -1143,15 +1220,14 @@ appearModal.addEventListener('click', (e) => {
   const preset = e.target.closest('[data-preset]');
   if (preset) { setPreset(preset.dataset.preset); renderAppearance(); }
 });
-$('#appear-fields').addEventListener('input', (e) => {
+$('#appear-fields')?.addEventListener('input', (e) => {
   const key = e.target.dataset?.key;
   if (!key) return;
   setColor(key, e.target.value, { live: true }); // charts follow a moment after the picker stops moving
   e.target.parentElement.querySelector('code').textContent = e.target.value.toUpperCase();
 });
-$('#appear-fields').addEventListener('change', () => renderAppearance());
-$('#appear-mode-switch').addEventListener('click', () => applyTheme(currentMode() === 'light' ? 'dark' : 'light'));
-$('#appear-reset').addEventListener('click', () => { resetColors(); renderAppearance(); });
+$('#appear-fields')?.addEventListener('change', () => renderAppearance());
+$('#appear-reset')?.addEventListener('click', () => { resetColors(); renderAppearance(); });
 applyAppearance();
 
 // Layout picker
@@ -1616,18 +1692,33 @@ const tester = new StrategyTester({
   getView: () => activeView, toast, alpacaKey: () => openAlpacaKey(),
   browseStrategies: () => { indCat = 'Community'; setCommunityView({ kind: 'strategy' }); openIndicators(); },
   openYamlEditor: () => editor.openYamlStrategy(),
+  getWatchlist: () => symbolsOf(watchSymbols),
+  onPickSymbol: (sym) => activeView?.setSymbol(sym),
 });
 onAppearanceChange(() => tester.applyTheme());
 $('#st-btn').addEventListener('click', () => { tester.setView(activeView); tester.toggle(); });
 
 // Paper trading and bar replay.
+let journal = null;
 const trading = new TradingPanel({
   getView: () => activeView,
   getViews: () => views,
   toast,
   onPick: (full) => activeView?.setSymbol(full),
+  onClosedTrade: (tr) => {
+    const snap = activeView && activeView.state.symbol === tr.symbol ? journal?.captureActiveChartSnapshot() : '';
+    journal?.logPaperTrade(tr, { source: 'paper', screenshot: snap || '' });
+  },
   evaluate: !POPOUT,
 });
+journal = new TradeJournal({
+  getView: () => activeView,
+  getPaperTrades: () => trading.live.trades,
+  toast,
+  onPickSymbol: (sym) => activeView?.setSymbol(sym),
+});
+$('#journal-btn')?.addEventListener('click', () => journal.open());
+$('#tr-journal-btn')?.addEventListener('click', () => journal.open());
 $('#tr-btn').addEventListener('click', () => trading.toggle());
 const fearGreed = new FearGreedIndicator({
   hostBtn: $('#fg-btn'),
@@ -1927,28 +2018,6 @@ $('#wl-cfg-btn')?.addEventListener('click', (e) => {
   e.stopPropagation();
   openWlColPicker(e.currentTarget);
 });
-const wlFilterInput = $('#wl-filter');
-const wlFilterClear = $('#wl-filter-clear');
-if (wlFilterInput) {
-  const syncWlFilter = () => {
-    const q = wlFilterInput.value;
-    if (wlFilterClear) wlFilterClear.hidden = !q;
-    watchlistList.setFilter(q);
-  };
-  wlFilterInput.addEventListener('input', syncWlFilter);
-  wlFilterInput.addEventListener('keydown', (e) => {
-    e.stopPropagation();
-    if (e.key === 'Escape' && wlFilterInput.value) {
-      wlFilterInput.value = '';
-      syncWlFilter();
-    }
-  });
-  wlFilterClear?.addEventListener('click', () => {
-    wlFilterInput.value = '';
-    syncWlFilter();
-    wlFilterInput.focus();
-  });
-}
 
 // Alerts
 const alertModal = $('#alert-modal');
@@ -2007,16 +2076,21 @@ function renderAlerts(items = alerts.items) {
   badge.hidden = !active;
   badge.textContent = active;
   $('#al-rows').innerHTML = items.map((a) => {
-    const price = formatNumber(a.price, smartDecimals(a.price));
-    const meta = a.active ? t('alert.active') : t('alert.triggered', {
-      time: new Date(a.triggeredAt).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-      price: formatNumber(a.triggerPrice, smartDecimals(a.triggerPrice)),
-    });
+    const isPrice = isPriceCondition(a.condition);
+    const hasVal = needsThreshold(a.condition) && Number.isFinite(a.price);
+    const valStr = hasVal ? (isPrice ? formatNumber(a.price, smartDecimals(a.price)) : String(a.price)) : '';
+    const trigPx = Number.isFinite(a.triggerPrice) ? formatNumber(a.triggerPrice, smartDecimals(a.triggerPrice)) : '—';
+    const meta = a.active
+      ? `${t('alert.active')}${a.recurring ? ' · recurring' : ''}${a.webhook ? ' · webhook' : ''}`
+      : t('alert.triggered', {
+        time: new Date(a.triggeredAt).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        price: trigPx,
+      });
     return `<div class="al-row${a.active ? '' : ' done'}" data-al-sym="${esc(a.symbol)}">
-      <div class="al-main"><b>${esc(displayTicker(a.symbol))}</b> ${esc(CONDITIONS[a.condition])} <b>${price}</b>
+      <div class="al-main"><b>${esc(displayTicker(a.symbol))}</b> ${esc(CONDITIONS[a.condition] || a.condition)}${valStr ? ` <b>${valStr}</b>` : ''}
         ${a.message ? `<small>${esc(a.message)}</small>` : ''}<small class="${a.active ? 'up' : 'muted'}">${esc(meta)}</small></div>
       <div class="al-actions">
-        <button data-al="line" data-id="${esc(a.id)}" title="${esc(t('alert.lineSettings'))}" aria-label="${esc(t('alert.lineSettings'))}">⚙</button>
+        ${isPrice ? `<button data-al="line" data-id="${esc(a.id)}" title="${esc(t('alert.lineSettings'))}" aria-label="${esc(t('alert.lineSettings'))}">⚙</button>` : ''}
         ${a.active ? '' : `<button data-al="rearm" data-id="${a.id}" title="${esc(t('alert.restart'))}">↻</button>`}
         <button data-al="del" data-id="${a.id}" title="${esc(t('common.delete'))}" aria-label="${esc(t('common.delete'))}">×</button>
       </div></div>`;
@@ -2038,6 +2112,60 @@ $('#al-add').addEventListener('click', () => openAlertDialog());
 $('#al-clear').addEventListener('click', () => alerts.clearTriggered());
 $('#alert-btn').addEventListener('click', () => openAlertDialog());
 
+function syncAlertConditionFields() {
+  const cond = $('#al-cond').value;
+  const priceRow = $('#al-price-row');
+  const priceInput = $('#al-price');
+  const priceLabel = $('#al-price-label');
+  const lineFieldset = $('#al-line-fieldset');
+  const showVal = needsThreshold(cond);
+  const isPrice = isPriceCondition(cond);
+  if (priceRow) priceRow.hidden = !showVal;
+  if (priceInput) priceInput.required = showVal;
+  if (lineFieldset) lineFieldset.hidden = !isPrice;
+  if (priceLabel) {
+    if (cond === 'rsi_overbought' || cond === 'rsi_oversold') {
+      priceLabel.textContent = 'RSI threshold (1–99)';
+      if (!priceInput.dataset.userEdited || Number(priceInput.value) > 100 || Number(priceInput.value) <= 0) {
+        priceInput.value = cond === 'rsi_overbought' ? '70' : '30';
+      }
+    } else if (isPrice) {
+      priceLabel.textContent = t('common.price');
+    }
+  }
+}
+
+$('#al-cond')?.addEventListener('change', () => {
+  const priceInput = $('#al-price');
+  if (priceInput) delete priceInput.dataset.userEdited;
+  syncAlertConditionFields();
+});
+$('#al-price')?.addEventListener('input', (e) => { e.target.dataset.userEdited = '1'; });
+$('#al-webhook-on')?.addEventListener('change', (e) => {
+  const row = $('#al-webhook-row');
+  if (row) row.hidden = !e.target.checked;
+  if (e.target.checked) $('#al-webhook-url')?.focus();
+});
+$('#al-webhook-test')?.addEventListener('click', async () => {
+  const url = ($('#al-webhook-url')?.value || '').trim();
+  const st = $('#al-webhook-status');
+  if (!st) return;
+  if (!url) { st.textContent = 'Enter an HTTPS webhook URL first.'; st.className = 'form-note set-status bad'; st.hidden = false; return; }
+  st.textContent = 'Sending test webhook…';
+  st.className = 'form-note set-status';
+  st.hidden = false;
+  const res = await sendAlertWebhook(url, {
+    symbol: alertSymbol || activeView?.state.symbol || 'NVDA',
+    condition: $('#al-cond').value,
+    price: Number($('#al-price').value) || null,
+    triggerPrice: Number($('#al-price').value) || null,
+    text: `Test alert from Wickline for ${displayTicker(alertSymbol || activeView?.state.symbol || 'NVDA')}`,
+    message: 'Webhook test delivery succeeded.',
+  });
+  st.textContent = res.ok ? `Delivered (HTTP ${res.status}).` : `Failed: ${res.error || 'delivery error'}`;
+  st.className = `form-note set-status ${res.ok ? 'ok' : 'bad'}`;
+});
+
 function openAlertDialog(symbol = activeView?.state.symbol, price = null, precision = null) {
   if (!symbol) return;
   alertSymbol = symbol;
@@ -2049,13 +2177,27 @@ function openAlertDialog(symbol = activeView?.state.symbol, price = null, precis
   }
   const v = views.find((x) => x.state.symbol === symbol);
   const decimals = precision ?? v?.meta.precision ?? (p != null ? smartDecimals(p) : 2);
-  $('#al-price').value = p != null ? Number(p).toFixed(decimals) : '';
+  $('#al-cond').value = 'cross';
+  const priceInput = $('#al-price');
+  delete priceInput.dataset.userEdited;
+  priceInput.value = p != null ? Number(p).toFixed(decimals) : '';
   $('#al-msg').value = '';
+  const rec = $('#al-recurring');
+  if (rec) rec.checked = false;
+  const whOn = $('#al-webhook-on');
+  const whUrl = $('#al-webhook-url');
+  const whRow = $('#al-webhook-row');
+  const whSt = $('#al-webhook-status');
+  if (whUrl) whUrl.value = alerts.webhookUrl || '';
+  if (whOn) whOn.checked = !!alerts.webhookUrl;
+  if (whRow) whRow.hidden = !alerts.webhookUrl;
+  if (whSt) { whSt.hidden = true; whSt.textContent = ''; }
   fillAlertLineFields('al-line-');
+  syncAlertConditionFields();
   closeAlertLineDialog();
   alertModal.hidden = false;
-  $('#al-price').focus();
-  $('#al-price').select();
+  priceInput.focus();
+  priceInput.select();
 }
 
 $('#al-symbol').addEventListener('click', () => { alertModal.hidden = true; search.open('alert'); });
@@ -2063,12 +2205,30 @@ alertModal.addEventListener('mousedown', (e) => { if (e.target === alertModal) a
 alertModal.querySelectorAll('.close').forEach((b) => b.addEventListener('click', () => { alertModal.hidden = true; }));
 $('#alert-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  const price = Number($('#al-price').value);
-  if (!alertSymbol || !Number.isFinite(price)) return;
-  alerts.add({ symbol: alertSymbol, condition: $('#al-cond').value, price, message: $('#al-msg').value.trim(),
-    line: readAlertLineFields('al-line-') });
+  const cond = $('#al-cond').value;
+  const needVal = needsThreshold(cond);
+  const price = needVal ? Number($('#al-price').value) : null;
+  if (!alertSymbol || (needVal && !Number.isFinite(price))) return;
+  const whEnabled = !!$('#al-webhook-on')?.checked;
+  const whUrl = ($('#al-webhook-url')?.value || '').trim();
+  if (whEnabled && !/^https:\/\//i.test(whUrl)) {
+    const st = $('#al-webhook-status');
+    if (st) { st.textContent = 'Webhook URL must start with https://'; st.className = 'form-note set-status bad'; st.hidden = false; }
+    return;
+  }
+  if (whEnabled && whUrl) alerts.setWebhookUrl(whUrl);
+  alerts.add({
+    symbol: alertSymbol,
+    condition: cond,
+    price,
+    message: $('#al-msg').value.trim(),
+    recurring: !!$('#al-recurring')?.checked,
+    webhook: whEnabled && !!whUrl,
+    webhookUrl: whEnabled ? whUrl : '',
+    line: isPriceCondition(cond) ? readAlertLineFields('al-line-') : undefined,
+  });
   alertModal.hidden = true;
-  toast(t('alert.set', { what: alertText($('#al-cond').value, displayTicker(alertSymbol), price) }));
+  toast(t('alert.set', { what: alertText(cond, displayTicker(alertSymbol), price) }));
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
 });
 
@@ -2126,7 +2286,7 @@ const isTyping = (e) => e.target instanceof Element && !!e.target.closest('input
 const symKbd = $('#symbol-kbd');
 if (symKbd) symKbd.textContent = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘K' : 'Ctrl K';
 
-const anyModal = () => !$('#search-modal').hidden || !indModal.hidden || !alertModal.hidden || !alertLineModal.hidden || !appearModal.hidden || !settingsModal.hidden;
+const anyModal = () => !$('#search-modal').hidden || !indModal.hidden || !alertModal.hidden || !alertLineModal.hidden || !settingsModal.hidden || !$('#journal-modal')?.hidden;
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
@@ -2139,7 +2299,7 @@ document.addEventListener('keydown', (e) => {
     if (!indModal.hidden) { indModal.hidden = true; return; }
     if (!alertModal.hidden) { alertModal.hidden = true; return; }
     if (!alertLineModal.hidden) { closeAlertLineDialog(); return; }
-    if (!appearModal.hidden) { appearModal.hidden = true; return; }
+    if ($('#journal-modal') && !$('#journal-modal').hidden) { journal.close(); return; }
     if (drawingKeyAction(e, { settingsOpen: !settingsModal.hidden }) === 'closeSettings') { settingsModal.hidden = true; return; }
     if (!layoutMenu.hidden || !toolMenu.hidden || !moreMenu.hidden) { layoutMenu.hidden = true; toolMenu.hidden = true; moreMenu.hidden = true; return; }
     if (tfBar.closeMenu()) return;
@@ -2295,7 +2455,7 @@ sidebarEl?.addEventListener('click', (e) => {
   const actBtn = e.target.closest('[data-sb-act]');
   if (actBtn) {
     setSidebarDrawer(false);
-    if (actBtn.dataset.sbAct !== 'appearance-btn') setWorkspaceView('chart');
+    if (actBtn.dataset.sbAct !== 'settings-btn') setWorkspaceView('chart');
     document.getElementById(actBtn.dataset.sbAct)?.click();
   }
 });

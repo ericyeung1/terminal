@@ -80,6 +80,7 @@ import { createNews } from './services/news.mjs';
 import { createYahooQuotes } from './services/yahoo-quotes.mjs';
 
 import { handleHistory, historyEnabled, ensureHistory, ensureCryptocap, cryptocapSeries } from './services/history.mjs';
+import { createWebhookRoutes } from './services/webhook-routes.mjs';
 
 const { yahooQuotes, yahooReplayQuotes } = createYahooQuotes({ yahooGet });
 
@@ -288,7 +289,12 @@ const isSecureCookieMode = (req) => {
   return Boolean(req?.socket?.encrypted);
 };
 
-const getAllowedOrigins = () => parseOriginAllowlist(process.env.ALLOWED_ORIGINS);
+const getAllowedOrigins = () => parseOriginAllowlist([
+  process.env.ALLOWED_ORIGINS,
+  process.env.PUBLIC_ORIGIN,
+  process.env.APP_URL,
+  process.env.SHARED_APP_URL,
+].filter(Boolean).join(','));
 const getEmbedAllowedOrigins = () => parseOriginAllowlist(process.env.EMBED_ALLOWED_ORIGINS);
 const getTrustedProxies = () => parseTrustedProxies(process.env.TRUSTED_PROXIES);
 const sendPrivateJson = (res, status, body) => sendJson(res, status, body, { origin: res._privateOrigin ?? null });
@@ -546,6 +552,8 @@ async function handleCommunity(url, _req, res) {
   return true;
 }
 
+const { handleWebhook } = createWebhookRoutes({ sendJson: sendPrivateJson });
+
 // Single source of truth for API dispatch, allowed HTTP methods, 405+Allow, and security classes.
 const routeRegistry = createRouteRegistry([
   // Ecosystem v1.0.0 routes
@@ -582,6 +590,8 @@ const routeRegistry = createRouteRegistry([
   { id: 'ai-providers', pattern: '/api/ai/providers', methods: ['GET'], securityClass: 'private-read', handler: handleAi },
   { id: 'ai-chat', pattern: '/api/ai/chat', methods: ['POST'], securityClass: 'private-mutation', handler: handleAi },
   { id: 'ai-key', pattern: '/api/ai/key', methods: ['PUT', 'DELETE'], securityClass: 'private-mutation', handler: handleAi },
+  // Alert webhook relay (SSRF-hardened private mutation)
+  { id: 'alerts-webhook', pattern: '/api/alerts/webhook', methods: ['POST'], securityClass: 'private-mutation', handler: (u, rq, rs) => handleWebhook(u, rq, rs) },
 
   // Downloaded history routes (private)
   { id: 'history-read', pattern: '/api/history/status', methods: ['GET'], securityClass: 'private-read', handler: handleHistory },

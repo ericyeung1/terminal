@@ -1,0 +1,51 @@
+# Breakout + Trailing Stop (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Buys a breakout above the highest high of the last N bars and rides it with a trailing stop.
+name: Breakout + Trailing Stop (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  length: { title: Breakout lookback, default: 20, min: 2 }
+  trail: { title: Trailing stop %, default: 4, min: 0.5, step: 0.5 }
+
+indicators:
+  upper:
+    fn: highest
+    source: high
+    length: $length
+    shift: 1
+  lower:
+    fn: lowest
+    source: low
+    length: $length
+    shift: 1
+
+plots:
+  - series: upper
+    title: Upper
+    color: "#34B886"
+    style: step
+  - series: lower
+    title: Lower
+    color: "#EC5246"
+    style: step
+
+entries:
+  - id: Breakout
+    side: long
+    when: close > upper and not (close[1] > upper[1])
+
+closes:
+  - id: Breakout
+    when: close < lower
+
+exits:
+  - trailing: $trail

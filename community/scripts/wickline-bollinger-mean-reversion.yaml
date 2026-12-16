@@ -1,0 +1,55 @@
+# Bollinger Mean Reversion (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Buys when price crosses back above the lower Bollinger Band and exits at the middle band.
+name: Bollinger Mean Reversion (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  length: { title: Length, default: 20, min: 2 }
+  mult: { title: StdDev, default: 2, min: 0.5, step: 0.1 }
+  stopLoss: { title: Stop loss %, default: 5, min: 0, step: 0.5 }
+
+indicators:
+  b:
+    fn: bb
+    source: close
+    length: $length
+    mult: $mult
+
+plots:
+  - id: upperPlot
+    series: b.upper
+    title: Upper
+    color: "#4FA3F7"
+  - series: b.basis
+    title: Basis
+    color: "#FF6D00"
+  - id: lowerPlot
+    series: b.lower
+    title: Lower
+    color: "#4FA3F7"
+
+fills:
+  - from: upperPlot
+    to: lowerPlot
+    color: "rgba(79, 163, 247, 0.06)"
+
+entries:
+  - id: Long
+    side: long
+    when: crossover(close, b.lower)
+
+closes:
+  - id: Long
+    when: close >= b.basis
+
+exits:
+  - stopLoss: $stopLoss

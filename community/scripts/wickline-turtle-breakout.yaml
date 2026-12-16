@@ -1,0 +1,56 @@
+# Turtle Breakout (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Turtle breakout rules: buy a 20-bar high, exit on a 10-bar low or a 2x ATR protective stop.
+name: Turtle Breakout (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  entryLength: { title: Entry lookback, default: 20, min: 2 }
+  exitLength: { title: Exit lookback, default: 10, min: 2 }
+  atrMult: { title: Stop (x ATR), default: 2, min: 0.5, step: 0.5 }
+
+indicators:
+  upper:
+    fn: highest
+    source: high
+    length: $entryLength
+    shift: 1
+  lower:
+    fn: lowest
+    source: low
+    length: $exitLength
+    shift: 1
+  a:
+    fn: atr
+    length: 20
+  atrStop: "upper - atrMult * a"
+
+plots:
+  - series: upper
+    title: Entry channel
+    color: "#34B886"
+    style: step
+  - series: lower
+    title: Exit channel
+    color: "#EC5246"
+    style: step
+
+entries:
+  - id: Long
+    side: long
+    when: close > upper and not (close[1] > upper[1])
+
+closes:
+  - id: Long
+    when: close < lower
+
+exits:
+  - stopPrice: atrStop

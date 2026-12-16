@@ -5,7 +5,7 @@ import { openPublish } from './community.js';
 import { $, esc, store } from './util.js';
 import { t, locale } from './i18n.js';
 import { askConfirm } from './confirm-dialog.js';
-import { isStrategyCode } from './strategy-spec.js';
+import { isStrategyCode, detectScriptFormat, convertSpecFormat } from './strategy-spec.js';
 
 const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'of', 'in', 'new',
   'true', 'false', 'null', 'undefined', 'NaN', 'break', 'continue', 'typeof', 'switch', 'case', 'default', 'do',
@@ -72,21 +72,39 @@ massIndex chaikinVolatility`),
   multi: codeHtml(`alligator chandelier chandeKroll ssl rwi
 elderRay smi rvgi squeeze klinger vwmacd starc vwapBands`),
 })}</p>
-<h4>${t('ed.doc.strategies')}</h4>
-<pre>strategy('My strategy', { capital: 10000, size: { percent: 100 }, commission: 0.1 })
-strategy.entry('Long', 'long', ta.crossover(fast, slow))
-strategy.entry('Short', 'short', ta.crossunder(fast, slow))
-strategy.close('Long', ta.crossunder(close, slow))
-strategy.exit({ stopLoss: 2, takeProfit: 4 })</pre>
-<p>${t('ed.doc.strategyOptions')}</p>
-<p>${t('ed.doc.strategyOrders')}</p>
-<p>${t('ed.doc.onBar')}</p>
+<h4>Strategies (YAML &amp; JSON by default)</h4>
+<p>All strategies use declarative <b>YAML</b> or <b>JSON</b> format (start from <b>New ▾ &rarr; Strategies</b> or toggle formats with <b>To JSON / To YAML</b>).</p>
+<pre>name: EMA Cross (YAML)
+overlay: true
+strategy:
+  capital: 10000
+  size: { percent: 100 }
+  commission: 0.1
+  fillOn: open
+inputs:
+  fastLen: { title: Fast EMA, default: 12, min: 1 }
+  slowLen: { title: Slow EMA, default: 26, min: 2 }
+indicators:
+  fast: { fn: ema, source: close, length: $fastLen }
+  slow: { fn: ema, source: close, length: $slowLen }
+plots:
+  - { series: fast, title: Fast, color: "#00BCD4" }
+  - { series: slow, title: Slow, color: "#FF9800" }
+entries:
+  - { id: Long, side: long, when: "crossover(fast, slow)" }
+  - { id: Short, side: short, when: "crossunder(fast, slow)" }
+exits:
+  - { stopLoss: 3, takeProfit: 6 }</pre>
 <p class="ed-note">${t('ed.doc.fills')}</p>
-<h4>Declarative YAML / JSON Strategies (ApexSwing Lab Parity)</h4>
-<p>Write strategies declaratively in YAML or JSON (start from New &rarr; <b>ApexSwing Trend Swing (YAML)</b> or <b>ApexSwing Crypto Momentum (JSON)</b>). Six sections: <code>metadata</code> (<code>strategy_id name thesis direction universe timeframe data_start data_end</code>), <code>entry</code>/<code>exit</code> (<code>require_all</code>, <code>any_of</code>), <code>risk</code>, <code>costs</code>, and <code>validation</code>.</p>
+<p>Smart Money derivatives series (auto-loaded point-in-time on crypto charts &amp; Strategy Tester with zero lookahead): <code>funding_rate funding_apr perp_basis open_interest oi_change_pct top_trader_ratio smart_money_bias smart_money_available</code> (or <code>smart_money.*</code>) plus <code>nz(x, fallback)</code>, <code>isfinite(x)</code>, <code>isnan(x)</code>.</p>
+<h4>ApexSwing 6-Section YAML / JSON Format</h4>
+<p>Start from <b>New ▾ &rarr; ApexSwing Trend Swing (YAML)</b> or <b>ApexSwing Crypto Momentum (JSON)</b>. Six sections: <code>metadata</code> (<code>strategy_id name thesis direction universe timeframe data_start data_end</code>), <code>entry</code>/<code>exit</code> (<code>require_all</code>, <code>any_of</code>), <code>risk</code>, <code>costs</code>, and <code>validation</code>.</p>
 <p>Condition primitives: <code>close_above_sma close_below_sma close_above_ema close_below_ema ema_fast_above_slow rsi_below rsi_above rsi2_below rsi2_above stoch_k_crosses_above stoch_k_crosses_below stoch_k_above stoch_k_below adx_above macd_above_signal macd_histogram_turns_negative macd_histogram_turns_positive price_breaks_donchian_high price_breaks_donchian_low close_below_bb_lower close_above_bb_upper volume_above_sma_mult prior_momentum_min_pct volatility_contraction_max_ratio market_above_sma market_ema_uptrend min_rs_rating time_stop_days require_min_profit_pct</code>.</p>
 <p>Risk &amp; sizing: <code>position_sizing</code> (<code>fixed_dollar_risk</code>, <code>percent_equity_risk</code>, <code>fixed_dollar_notional</code>, <code>fixed_shares</code>, <code>volatility_atr</code>), <code>risk_per_trade max_position_pct_equity max_open_positions daily_loss_limit_pct stop_loss_pct take_profit_pct trailing_stop_pct scale_out_pct scale_out_at_r scale_out_after_days move_stop_to_breakeven_at_r intrabar_fill_order</code> (<code>stop_first</code> | <code>target_first</code>).</p>
 <p>Costs &amp; validation: <code>commission_per_share commission_bps slippage_bps borrow_fee_annual_pct</code>, plus <code>validation.walk_forward</code> (<code>train_window test_window step mode purge_bars embargo_bars</code>) and <code>validation.holdout.last_pct</code>. Equities annualize on 252 trading days; crypto on 365 days.</p>
+<h4>Schema V2 JSON (pandas-ta &amp; VectorBT Parity)</h4>
+<p>Set <code>"schema_version": "2.0"</code> (validated against <code>strategy.schema.json</code>). Lowercase <code>indicators[].kind</code> (<code>ema sma rsi macd bbands atr vwap</code>) auto-register deterministic aliases (<code>EMA_9</code>, <code>RSI_14</code>, <code>ATR_14</code>, <code>VWAP_D</code>, <code>MACD_12_26_9</code>, <code>BBL_20_2.0</code>).</p>
+<p>Vectorized rule trees support <code>and</code>, <code>or</code>, <code>not</code>, operators (<code>&gt; &lt; &gt;= &lt;= == cross_above cross_below between</code>), and bar <code>offset</code>. Execution &amp; risk match VectorBT: <code>freq</code>, <code>session</code> (<code>rth</code> | <code>extended</code> | <code>24x7</code>), <code>fill_timing</code> (<code>next_open</code> | <code>same_close</code>), <code>sl_stop</code>/<code>tp_stop</code>/<code>ts_stop</code> (decimal fractions, e.g. <code>0.02</code> = 2%), <code>fees_pct</code>/<code>slippage_pct</code>, plus optional <code>backtest_meta</code>.</p>
 <h4>${t('ed.doc.helpers')}</h4>
 <p>${t('ed.doc.helpersText')}</p>
 <p class="ed-note">${t('ed.doc.sandbox')}</p>`;
@@ -102,6 +120,8 @@ export class ScriptEditor {
     this.consoleEl = $('#ed-console');
     this.select = $('#ed-scripts');
     this.nameInput = $('#ed-name');
+    this.fmtBadge = $('#ed-fmt');
+    this.convertBtn = $('#ed-convert');
     this.current = null;
     this.dirty = false;
     $('#ed-docs-panel').innerHTML = API_DOCS;
@@ -115,6 +135,7 @@ export class ScriptEditor {
       if (id && await this.confirmDiscard()) this.loadScript(id);
       else this.select.value = this.current || '';
     });
+    this.convertBtn?.addEventListener('click', () => this.convertFormat());
     $('#ed-save').addEventListener('click', () => this.save());
     $('#ed-add').addEventListener('click', () => this.addToChart());
     $('#ed-delete').addEventListener('click', () => this.remove());
@@ -130,14 +151,14 @@ export class ScriptEditor {
       if (l) this.gotoLine(Number(l.dataset.line));
     });
 
-    // New script menu
+    // New script menu (strategies are exclusively YAML & JSON by default)
     const menu = $('#ed-new-menu');
-    // Two groups, so a signals indicator is never mistaken for a strategy that can be backtested.
     const isStrategy = (tpl) => isStrategyCode(tpl.code);
+    const isDeclarativeStrategy = (tpl) => isStrategy(tpl) && ['yaml', 'json'].includes(detectScriptFormat(tpl.code));
     const item = (tpl) => `<button class="layout-opt" data-tpl="${TEMPLATES.indexOf(tpl)}">${esc(tpl.label)}</button>`;
     const group = (title, note, list) => `<div class="menu-title">${esc(title)}<small>${esc(note)}</small></div>${list.map(item).join('')}`;
     menu.innerHTML = group(t('ed.new.indicators'), t('ed.new.indicatorsNote'), TEMPLATES.filter((tpl) => !isStrategy(tpl)))
-      + group(t('ed.new.strategies'), t('ed.new.strategiesNote'), TEMPLATES.filter(isStrategy));
+      + group(`${t('ed.new.strategies')} (YAML / JSON)`, t('ed.new.strategiesNote'), TEMPLATES.filter(isDeclarativeStrategy));
     $('#ed-new').addEventListener('click', () => {
       menu.hidden = !menu.hidden;
       if (menu.hidden) return;
@@ -195,6 +216,47 @@ export class ScriptEditor {
 
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
+  /** Opens the editor with the default YAML strategy template (from Strategy Tester → YAML / JSON). */
+  async openYamlStrategy() {
+    const defaultStrat = TEMPLATES.find((tpl) => isStrategyCode(tpl.code) && detectScriptFormat(tpl.code) === 'yaml');
+    if (defaultStrat && await this.confirmDiscard()) {
+      this.loadTemplate(defaultStrat);
+    }
+    this.open();
+  }
+
+  updateFormatUi() {
+    const fmt = detectScriptFormat(this.text.value);
+    if (this.fmtBadge) {
+      this.fmtBadge.textContent = fmt === 'yaml' ? 'YAML' : fmt === 'json' ? 'JSON' : 'JS';
+      this.fmtBadge.title = fmt === 'js'
+        ? 'JavaScript (indicators only — strategies use YAML or JSON)'
+        : `Declarative ${fmt.toUpperCase()} strategy`;
+    }
+    if (this.convertBtn) {
+      const canConvert = fmt === 'yaml' || fmt === 'json';
+      this.convertBtn.hidden = !canConvert;
+      if (canConvert) {
+        this.convertBtn.textContent = fmt === 'yaml' ? 'To JSON' : 'To YAML';
+      }
+    }
+  }
+
+  convertFormat() {
+    const fmt = detectScriptFormat(this.text.value);
+    if (fmt !== 'yaml' && fmt !== 'json') return;
+    const target = fmt === 'yaml' ? 'json' : 'yaml';
+    try {
+      this.text.value = convertSpecFormat(this.text.value, target);
+      this.dirty = true;
+      this.refresh();
+      this.print('info', `Converted strategy to ${target.toUpperCase()}.`);
+    } catch (err) {
+      this.print('error', err.message, err.line || null);
+      if (err.line) this.gotoLine(err.line);
+    }
+  }
+
   setHeight(h, save = true) {
     const height = Math.round(Math.max(160, Math.min(window.innerHeight * 0.75, h)));
     this.el.style.height = `${height}px`;
@@ -251,6 +313,7 @@ export class ScriptEditor {
     if (this.gutter.childElementCount !== lines) {
       this.gutter.innerHTML = Array.from({ length: lines }, (_, i) => `<div>${i + 1}</div>`).join('');
     }
+    this.updateFormatUi();
     this.syncScroll();
   }
 
@@ -306,6 +369,11 @@ export class ScriptEditor {
 
   /** Runs the code once on the active chart's data. Returns the result, or null on error. */
   async compile() {
+    const fmt = detectScriptFormat(this.text.value);
+    if (fmt === 'js' && isStrategyCode(this.text.value)) {
+      this.print('error', 'Strategies use YAML or JSON format by default. Choose New ▾ → Strategies for a YAML/JSON template (JavaScript is for indicators).');
+      return null;
+    }
     const view = this.getView();
     const bars = view?.bars?.length ? view.bars : sampleBars();
     try {
@@ -358,7 +426,7 @@ export class ScriptEditor {
       this.print('info', t('ed.communityCopy', { name: mine.name, author: mine.community.author }));
     }
     // The comment header a published script starts with isn't part of what the author wrote.
-    const code = this.text.value.replace(/^\/\/ .*\n\/\/ Wickline community script by .*\n(\/\/ Discussion, updates and likes: .*\n)?\n/, '');
+    const code = this.text.value.replace(/^(?:\/\/|#) .*\n(?:\/\/|#) Wickline community (?:script|strategy) by .*\n(?:(?:\/\/|#) Discussion, updates and likes: .*\n)?\n/, '');
     openPublish({ name: this.nameInput.value.trim() || res.meta.name, code }, { toast: this.toast });
   }
 

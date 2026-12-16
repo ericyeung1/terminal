@@ -133,9 +133,9 @@ if (!process.versions.electron) {
 
         await click('#ind-btn'); await click('#ind-list [data-type="sma"]');
         check('adding an indicator through the dialog keeps the legend collapsed and updates its count', await run(`window.__wickline.views()[0].state.indicatorLegendCollapsed && document.querySelector('.lg-toggle span').textContent === '4'`));
-        await run(`(async () => {const {scriptStore,TEMPLATES}=await import('./js/scripts.js'); const v=window.__wickline.views()[0];
+        await run(`(async () => {const {scriptStore,TEMPLATES}=await import('./js/scripts.js'); const {isStrategyCode}=await import('./js/strategy-spec.js'); const v=window.__wickline.views()[0];
           v.addScript(scriptStore.save({name:'Legend test',code:TEMPLATES[0].code}));
-          v.addScript(scriptStore.save({name:'Legend strategy',code:TEMPLATES.find(t=>t.code.includes("strategy('")).code}));})()`);
+          v.addScript(scriptStore.save({name:'Legend strategy',code:TEMPLATES.find(t=>isStrategyCode(t.code)).code}));})()`);
         await until(`window.__wickline.views()[0].state.indicators.length === 6 && [...window.__wickline.views()[0].live.values()].filter(e=>e.script).every(e=>e.out && e.series.length && !e.running)`);
         check('script indicators and strategies keep rendering while their labels are collapsed', await run(`(() => { const v=window.__wickline.views()[0]; return v.state.indicatorLegendCollapsed && v.q('.lg-toggle span').textContent==='6' && [...v.live.values()].filter(e=>e.script).every(e=>e.series.every(s=>s.api.data().length>0)); })()`));
         await run(`window.__wickline.views()[0].addCompare('YAHOO:MSFT')`);

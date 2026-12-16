@@ -235,6 +235,22 @@
         }
       }
     },
+    "/alerts/webhook": {
+      "post": {
+        "summary": "SSRF-hardened outbound HTTPS webhook relay for triggered price, strategy, and indicator alerts",
+        "responses": {
+          "200": {
+            "description": "Webhook delivered"
+          },
+          "400": {
+            "description": "Invalid or disallowed webhook URL"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          }
+        }
+      }
+    },
     "/history/status": {
       "get": {
         "summary": "Downloaded local history status and active jobs",

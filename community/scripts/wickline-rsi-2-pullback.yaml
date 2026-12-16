@@ -1,0 +1,51 @@
+# RSI(2) Pullback (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Short-term pullback system: above the 200 SMA, buy deeply oversold RSI(2) and exit above the 5 SMA.
+name: RSI(2) Pullback (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.05
+  fillOn: open
+
+inputs:
+  rsiLength: { title: RSI length, default: 2, min: 2 }
+  buyBelow: { title: Buy when RSI below, default: 10, min: 1, max: 50 }
+  trendLength: { title: Trend SMA, default: 200, min: 2 }
+  exitLength: { title: Exit SMA, default: 5, min: 2 }
+
+indicators:
+  r:
+    fn: rsi
+    source: close
+    length: $rsiLength
+  trend:
+    fn: sma
+    source: close
+    length: $trendLength
+  exitMa:
+    fn: sma
+    source: close
+    length: $exitLength
+
+plots:
+  - series: trend
+    title: Trend SMA
+    color: "#7E57C2"
+    width: 2
+  - series: exitMa
+    title: Exit SMA
+    color: "#00BCD4"
+
+entries:
+  - id: Long
+    side: long
+    when: close > trend and r < buyBelow and not (close[1] > trend[1] and r[1] < buyBelow)
+
+closes:
+  - id: Long
+    when: close > exitMa

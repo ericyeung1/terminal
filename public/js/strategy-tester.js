@@ -14,6 +14,10 @@ import { scriptStore } from './scripts.js';
 import { detectScriptFormat, parseSpecDocument, benchmarkSymbolFor } from './strategy-spec.js';
 import { isApexSwingSpec, validateApexSwingSpec, specNeedsBenchmark } from './apexswing-rules.js';
 import { runMultiSymbolBacktest } from './apexswing-portfolio.js';
+import {
+  buildParamValues, buildParamGrid, optimizableParams,
+  scanWatchlistSymbols, optimizeStrategyGrid,
+} from './strategy-lab.js';
 
 /** Most points drawn per line on the Overview chart (a range test can have a million bars): enough
  *  for any screen's width, and few enough to all fit in the chart. */
@@ -48,12 +52,14 @@ function fmtTime(ts, daily) {
 }
 
 export class StrategyTester {
-  constructor({ getView, toast, browseStrategies, openYamlEditor, alpacaKey }) {
+  constructor({ getView, toast, browseStrategies, openYamlEditor, alpacaKey, getWatchlist, onPickSymbol }) {
     this.getView = getView;
     this.toast = toast;
     this.browseStrategies = browseStrategies;
     this.openYamlEditor = openYamlEditor;
     this.alpacaKey = alpacaKey; // opens Settings at the Alpaca key
+    this.getWatchlist = getWatchlist || (() => []);
+    this.onPickSymbol = onPickSymbol || null;
     this.el = $('#tester');
     this.select = $('#st-select');
     this.content = $('#st-content');
@@ -61,6 +67,8 @@ export class StrategyTester {
     this.view = null;
     this.chart = null;
     this.seen = new Set(); // strategies that already opened the panel once
+    this.scanState = { running: false, abort: null, results: null, filter: 'all', sort: 'signal', progress: null, strategyId: null };
+    this.optState = { running: false, abort: null, results: null, rankBy: 'oosReturnPct', splitPct: 70, progress: null, strategyId: null, config: null };
 
     this.el.querySelector('.st-tabs').addEventListener('click', (e) => {
       const b = e.target.closest('[data-st-tab]');
@@ -342,12 +350,14 @@ export class StrategyTester {
       this.content.innerHTML = this.emptyHtml(entry);
       return;
     }
-    // Live updates only refresh what's visible, and keep the properties form untouched while editing.
-    if (live && this.tab === 'properties') return;
+    // Live updates only refresh what's visible, and keep interactive tabs untouched while editing.
+    if (live && (this.tab === 'properties' || this.tab === 'scanner' || this.tab === 'optimizer')) return;
     const r = src.report;
     if (this.tab === 'overview') { this.renderOverview(src, r, live); return; }
     this.destroyChart();
     if (this.tab === 'properties') { this.renderProps(src, r); return; }
+    if (this.tab === 'scanner') { this.renderScanner(src); return; }
+    if (this.tab === 'optimizer') { this.renderOptimizer(src); return; }
     // Tables: on live ticks, redraw only when the trades changed, and keep scroll and selection.
     const last = r.trades[r.trades.length - 1];
     const sig = `${this.tab}|${entry.inst.id}|${src.range ? `range:${src.range.from}-${src.range.to}` : 'chart'}|${r.trades.length}|${r.openTrades.length}|${last?.exitIndex}|${Math.round(r.summary.openPnl)}`;
@@ -361,6 +371,46 @@ export class StrategyTester {
     const next = this.content.querySelector('.st-table-wrap');
     if (next) next.scrollTop = scroll;
     if (selected != null) this.content.querySelector(`tr[data-ei="${selected}"]`)?.classList.add('sel');
+  }
+
+  renderBacktestMetaHtml(r) {
+    const bm = r?.backtestMeta;
+    if (!bm) return '';
+    const bits = [];
+    const label = [
+      bm.oos === true ? 'Colab OOS' : 'Colab Ref',
+      bm.engine ? bm.engine : '',
+      bm.symbol ? bm.symbol : '',
+      bm.freq ? bm.freq : '',
+    ].filter(Boolean).join(' · ');
+    bits.push(`<span class="st-meta-tag">${esc(label)}</span>`);
+    if (bm.date_range) {
+      const dr = typeof bm.date_range === 'string'
+        ? bm.date_range
+        : [bm.date_range.start, bm.date_range.end].filter(Boolean).join(' → ');
+      if (dr) bits.push(`<span class="st-meta-item">Range <b>${esc(dr)}</b></span>`);
+    }
+    if (bm.sharpe != null && Number.isFinite(bm.sharpe)) {
+      bits.push(`<span class="st-meta-item">Sharpe <b class="${cls(bm.sharpe)}">${esc(num(bm.sharpe, 2))}</b></span>`);
+    }
+    if (bm.total_return_pct != null && Number.isFinite(bm.total_return_pct)) {
+      bits.push(`<span class="st-meta-item">Return <b class="${cls(bm.total_return_pct)}">${esc(pct(bm.total_return_pct))}</b></span>`);
+    }
+    if (bm.max_drawdown_pct != null && Number.isFinite(bm.max_drawdown_pct)) {
+      const dd = -Math.abs(bm.max_drawdown_pct);
+      bits.push(`<span class="st-meta-item">Max DD <b class="down">${esc(pct(dd))}</b></span>`);
+    }
+    if (bm.win_rate_pct != null && Number.isFinite(bm.win_rate_pct)) {
+      bits.push(`<span class="st-meta-item">Win Rate <b>${esc(pct(bm.win_rate_pct, false))}</b></span>`);
+    }
+    if (bm.profit_factor != null && Number.isFinite(bm.profit_factor)) {
+      bits.push(`<span class="st-meta-item">PF <b>${esc(num(bm.profit_factor, 2))}</b></span>`);
+    }
+    if (bm.trade_count != null && Number.isFinite(bm.trade_count)) {
+      bits.push(`<span class="st-meta-item">Trades <b>${esc(String(bm.trade_count))}</b></span>`);
+    }
+    const titleAttr = bm.notes ? ` title="${esc(bm.notes)}"` : '';
+    return `<div class="st-meta-strip"${titleAttr}>${bits.join('')}</div>`;
   }
 
   // --- Overview ---------------------------------------------------------------
@@ -377,6 +427,7 @@ export class StrategyTester {
       ${kpi(t('st.buyHold'), pct(s.buyHoldPct), t('st.samePeriod'), cls(s.buyHoldPct))}
       ${kpi(t('st.openPnl'), money(s.openPnl, true), r.openTrades.length ? t('st.nOpen', { n: r.openTrades.length }) : t('st.flat'), cls(s.openPnl))}
     </div>`;
+    const metaStrip = this.renderBacktestMetaHtml(r);
     if (!live || !this.content.querySelector('.st-kpis')) {
       this.destroyChart();
       // A range test says what it covered, and when the data started later than asked.
@@ -389,12 +440,16 @@ export class StrategyTester {
       const portfolioBtn = Array.isArray(uni) && uni.length > 1
         ? ` <button type="button" class="tb-btn" data-st="portfolio" title="Run shared-capital portfolio backtest across ${esc(uni.join(', '))}">Portfolio (${uni.length})</button>`
         : '';
-      this.content.innerHTML = `${kpis}<div class="st-chart-wrap"><div class="st-legend">
+      this.content.innerHTML = `${kpis}${metaStrip}<div class="st-chart-wrap"><div class="st-legend">
         <span><i style="background:#4FA3F7"></i>${esc(t('st.equity'))}</span><span><i style="background:#8E8A82"></i>${esc(t('st.buyHold'))}</span><span><i style="background:#EC5246"></i>${esc(t('st.drawdown'))}</span>
-        <span class="muted">${span}${esc(t('st.bars', { n: r.equity.length.toLocaleString(locale) }))} · ${esc(this.describeProps(r.props, r.summary))}</span>${portfolioBtn}</div><div class="st-chart"></div></div>`;
+        <span class="muted">${span}${esc(t('st.bars', { n: r.equity.length.toLocaleString(locale) }))} · ${esc(this.describeProps(r.props, r.summary, r.schemaVersion))}</span>${portfolioBtn}</div><div class="st-chart"></div></div>`;
       this.createChart();
     } else {
       this.content.querySelector('.st-kpis').outerHTML = kpis;
+      const curMeta = this.content.querySelector('.st-meta-strip');
+      if (metaStrip && curMeta) curMeta.outerHTML = metaStrip;
+      else if (metaStrip && !curMeta) this.content.querySelector('.st-kpis').insertAdjacentHTML('afterend', metaStrip);
+      else if (!metaStrip && curMeta) curMeta.remove();
     }
     const times = entry.times;
     // Over many bars, every step-th point (and the last): the line looks the same and stays quick.
@@ -446,7 +501,7 @@ export class StrategyTester {
 
   applyTheme() { if (this.isOpen && this.tab === 'overview') { this.destroyChart(); this.content.innerHTML = ''; this.render(); } }
 
-  describeProps(p, summary = null) {
+  describeProps(p, summary = null, schemaVersion = null) {
     const size = p.positionSizing
       ? `${p.positionSizing.replace(/_/g, ' ')}${p.riskPerTrade != null ? ` (${p.riskPerTrade})` : ''}`
       : p.sizeType === 'percent' ? t('st.size.percent', { v: p.sizeValue }) : p.sizeType === 'cash' ? t('st.size.cash', { v: money(p.sizeValue) }) : t('st.size.fixed', { v: p.sizeValue });
@@ -454,11 +509,15 @@ export class StrategyTester {
     if (p.commission > 0) costs.push(`${p.commission}%`);
     if (p.commissionBps > 0) costs.push(`${p.commissionBps} bps`);
     if (p.commissionPerShare > 0) costs.push(`$${p.commissionPerShare}/sh`);
+    if (p.slippage > 0) costs.push(`slip ${p.slippage}%`);
     if (p.slippageBps > 0) costs.push(`slip ${p.slippageBps} bps`);
     const cal = summary?.annualizationDays ? ` · ${summary.annualizationDays}d` : '';
     const order = p.intrabarOrder === 'target_first' ? ' · target-first' : '';
+    const sess = p.session ? ` · ${p.session.toUpperCase()}` : '';
+    const freq = p.freq ? ` · ${p.freq}` : '';
+    const ver = schemaVersion === '2.0' ? ' · Schema v2' : '';
     const commText = costs.length ? costs.join(', ') : `${p.commission}%`;
-    return `${money(p.initialCapital)} · ${size} · comm ${commText} · ${p.fillOn === 'close' ? t('st.fill.close') : t('st.fill.open')}${order}${cal}`;
+    return `${money(p.initialCapital)} · ${size} · comm ${commText} · ${p.fillOn === 'close' ? t('st.fill.close') : t('st.fill.open')}${order}${sess}${freq}${cal}${ver}`;
   }
 
   // --- Performance ---------------------------------------------------------------
@@ -510,7 +569,8 @@ export class StrategyTester {
       if (parts.length) valHtml = `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">${parts.join('')}</div>`;
     }
 
-    this.content.innerHTML = `<div class="st-table-wrap"><table class="st-table">
+    const metaStrip = this.renderBacktestMetaHtml(r);
+    this.content.innerHTML = `${metaStrip}<div class="st-table-wrap"><table class="st-table">
       <thead><tr><th></th><th>${t('common.all')}</th><th>${t('common.long')}</th><th>${t('common.short')}</th></tr></thead>
       <tbody>
         ${row(t('st.netProfit'), (c) => ({ raw: c.netProfit, text: `${money(c.netProfit, true)} <small>${pct(c.netProfitPct)}</small>` }), true)}
@@ -739,6 +799,273 @@ export class StrategyTester {
     return `<div class="st-empty"><b>${t('st.noStrategy')}</b>${howTo}${browse}</div>`;
   }
 
+  // --- Watchlist Signal Scanner --------------------------------------------------
+  renderScanner(entry) {
+    const syms = this.getWatchlist();
+    const st = this.scanState;
+    const sameStrat = st.strategyId === entry.inst.scriptId;
+    const rawRows = sameStrat && Array.isArray(st.results) ? st.results : null;
+    const activeCount = rawRows ? rawRows.filter((x) => x.active).length : 0;
+    const filtered = rawRows
+      ? rawRows.filter((x) => (st.filter === 'active' ? x.active : true))
+      : [];
+    const sorted = [...filtered].sort((a, b) => {
+      if (st.sort === 'return') return (b.netProfitPct ?? -1e9) - (a.netProfitPct ?? -1e9);
+      if (st.sort === 'winrate') return (b.winRate ?? -1e9) - (a.winRate ?? -1e9);
+      if (st.sort === 'pf') return (b.profitFactor ?? -1e9) - (a.profitFactor ?? -1e9);
+      // default 'signal': active signals first (freshest first), then highest return
+      if (Boolean(b.active) !== Boolean(a.active)) return b.active ? 1 : -1;
+      if (a.active && b.active && (a.barsAgo ?? 999) !== (b.barsAgo ?? 999)) return (a.barsAgo ?? 999) - (b.barsAgo ?? 999);
+      return (b.netProfitPct ?? -1e9) - (a.netProfitPct ?? -1e9);
+    });
+    const prog = st.running && st.progress
+      ? `<span class="muted">Scanning ${st.progress.done}/${st.progress.total}${st.progress.symbol ? ` · ${esc(st.progress.symbol)}` : ''}…</span>`
+      : rawRows
+        ? `<span class="muted">${rawRows.length} symbols scanned · <b>${activeCount}</b> active signal${activeCount === 1 ? '' : 's'} · ${esc(this.view?.tf.label || '')}</span>`
+        : `<span class="muted">Run <b>${esc(entry.def?.name || 'strategy')}</b> across ${syms.length} watchlist symbol${syms.length === 1 ? '' : 's'} (${esc(this.view?.tf.label || '')}).</span>`;
+    const body = sorted.map((r) => {
+      const sigBadge = r.signal === 'LONG'
+        ? `<span class="st-sig-badge long">${r.fresh ? '● ' : ''}LONG</span>`
+        : r.signal === 'SHORT'
+          ? `<span class="st-sig-badge short">${r.fresh ? '● ' : ''}SHORT</span>`
+          : `<span class="st-sig-badge flat">FLAT</span>`;
+      const sigDetail = r.error
+        ? `<span class="down">${esc(r.error)}</span>`
+        : r.time != null
+          ? `${fmtTime(r.time, this.view?.tf.daily)} · ${r.barsAgo === 0 ? 'now' : `${r.barsAgo}b ago`}`
+          : '—';
+      return `<tr class="st-scan-row" data-scan-sym="${esc(r.symbol)}">
+        <td><b>${esc(r.ticker)}</b></td>
+        <td>${sigBadge}</td>
+        <td>${sigDetail}</td>
+        <td class="${cls(r.netProfitPct)}">${pct(r.netProfitPct)}</td>
+        <td>${pct(r.winRate, false)}</td>
+        <td>${num(r.profitFactor, 2)}</td>
+        <td>${r.trades ?? '—'}</td>
+        <td class="down">${r.maxDrawdownPct != null ? pct(-r.maxDrawdownPct) : '—'}</td>
+      </tr>`;
+    }).join('');
+    this.content.innerHTML = `<div class="st-lab-bar">
+      <button type="button" class="btn-primary" data-st="${st.running ? 'scan-cancel' : 'scan-run'}">${st.running ? 'Stop scan' : `Scan Watchlist (${syms.length})`}</button>
+      <div class="st-lab-pills">
+        <button type="button" class="tb-btn${st.filter === 'all' ? ' on' : ''}" data-st="scan-filter-all">All${rawRows ? ` (${rawRows.length})` : ''}</button>
+        <button type="button" class="tb-btn${st.filter === 'active' ? ' on' : ''}" data-st="scan-filter-active">Active signals${rawRows ? ` (${activeCount})` : ''}</button>
+      </div>
+      <label class="st-lab-inline"><span class="muted">Sort</span>
+        <select class="select" data-st-scan-sort>
+          <option value="signal"${st.sort === 'signal' ? ' selected' : ''}>Signal &amp; Freshness</option>
+          <option value="return"${st.sort === 'return' ? ' selected' : ''}>Net Return %</option>
+          <option value="winrate"${st.sort === 'winrate' ? ' selected' : ''}>Win Rate</option>
+          <option value="pf"${st.sort === 'pf' ? ' selected' : ''}>Profit Factor</option>
+        </select>
+      </label>
+      <span class="spacer"></span>
+      ${prog}
+    </div>
+    ${rawRows ? `<div class="st-table-wrap"><table class="st-table st-trades">
+      <thead><tr><th>Symbol</th><th>Signal</th><th>Last Signal</th><th>Net Return</th><th>Win Rate</th><th>Profit Factor</th><th>Trades</th><th>Max DD</th></tr></thead>
+      <tbody>${body || '<tr><td colspan="8" class="muted">No matching symbols.</td></tr>'}</tbody>
+    </table></div>` : `<div class="st-empty"><b>Watchlist Signal Scanner</b><span>Click <b>Scan Watchlist</b> to evaluate this strategy across all symbols in your watchlist and find live Long/Short setups.</span></div>`}`;
+    this.content.querySelector('[data-st-scan-sort]')?.addEventListener('change', (ev) => {
+      this.scanState.sort = ev.target.value;
+      this.renderScanner(entry);
+    });
+  }
+
+  async runWatchlistScan() {
+    const { entry } = this.current();
+    const view = this.view;
+    if (!entry || !view) return;
+    const script = scriptStore.get(entry.inst.scriptId);
+    if (!script) { this.toast('Strategy script not found.'); return; }
+    const symbols = this.getWatchlist();
+    if (!symbols.length) { this.toast('Add symbols to your Watchlist first.'); return; }
+    this.scanState.abort?.abort();
+    const abort = new AbortController();
+    this.scanState = {
+      ...this.scanState,
+      running: true,
+      abort,
+      strategyId: entry.inst.scriptId,
+      progress: { done: 0, total: symbols.length, symbol: '' },
+    };
+    this.renderScanner(entry);
+    try {
+      const results = await scanWatchlistSymbols({
+        symbols,
+        tf: view.tf,
+        code: script.code,
+        params: entry.inst.params || {},
+        strategyProps: entry.inst.strategy,
+        signal: abort.signal,
+        onProgress: (p) => {
+          if (this.scanState.abort !== abort) return;
+          this.scanState.progress = p;
+          if (this.isOpen && this.tab === 'scanner') this.renderScanner(entry);
+        },
+      });
+      if (this.scanState.abort !== abort) return;
+      this.scanState.results = results;
+    } finally {
+      if (this.scanState.abort === abort) {
+        this.scanState.running = false;
+        if (this.isOpen && this.tab === 'scanner') this.renderScanner(entry);
+      }
+    }
+  }
+
+  // --- Parameter Optimizer (IS / OOS Grid Sweep) ---------------------------------
+  renderOptimizer(entry) {
+    const opts = optimizableParams(entry.def?.params || [], entry.inst.params || {});
+    const st = this.optState;
+    if (!opts.length) {
+      this.content.innerHTML = `<div class="st-empty"><b>No numeric inputs to optimize</b><span>Add numeric <code>inputs</code> to your YAML/JSON strategy (for example EMA lengths, RSI thresholds, or ATR stop multipliers) to run a parameter sweep.</span></div>`;
+      return;
+    }
+    if (!st.config || st.strategyId !== entry.inst.scriptId) {
+      const p1 = opts[0];
+      const p2 = opts[1] || null;
+      st.strategyId = entry.inst.scriptId;
+      st.config = {
+        k1: p1.key, min1: p1.min, max1: p1.max, step1: p1.step,
+        k2: '', min2: p2 ? p2.min : 0, max2: p2 ? p2.max : 0, step2: p2 ? p2.step : 1,
+      };
+      st.results = null;
+    }
+    const c = st.config;
+    const paramOptions = (selected, allowNone = false) => (allowNone ? `<option value="">None (1D sweep)</option>` : '')
+      + opts.map((p) => `<option value="${esc(p.key)}"${p.key === selected ? ' selected' : ''}>${esc(p.label)} (${p.current})</option>`).join('');
+    const rows = Array.isArray(st.results) ? [...st.results].sort((a, b) => {
+      const key = st.rankBy;
+      const va = a[key] ?? a.isReturnPct ?? -1e9;
+      const vb = b[key] ?? b.isReturnPct ?? -1e9;
+      return vb - va;
+    }) : null;
+    const body = rows ? rows.map((r, idx) => {
+      const label = Object.entries(r.combo).map(([k, v]) => `${k}=${v}`).join(', ');
+      return `<tr>
+        <td>${idx + 1}</td>
+        <td><code>${esc(label)}</code></td>
+        <td class="${cls(r.isReturnPct)}">${pct(r.isReturnPct)}</td>
+        <td>${pct(r.isWinRate, false)}</td>
+        <td>${num(r.isProfitFactor, 2)}</td>
+        <td>${num(r.isSharpe, 2)}</td>
+        <td class="down">${pct(-r.isMaxDdPct)}</td>
+        <td>${r.isTrades}</td>
+        <td class="${cls(r.oosReturnPct)}">${r.oosReturnPct != null ? pct(r.oosReturnPct) : '—'}</td>
+        <td>${r.oosTrades != null ? r.oosTrades : '—'}</td>
+        <td><button type="button" class="tb-btn" data-st="opt-apply" data-opt-idx="${idx}">Apply</button></td>
+      </tr>`;
+    }).join('') : '';
+    this.optSorted = rows;
+    const prog = st.running && st.progress
+      ? `<span class="muted">Testing ${st.progress.done}/${st.progress.total} combinations…</span>`
+      : rows ? `<span class="muted">${rows.length} combinations evaluated (${st.splitPct}% IS / ${100 - st.splitPct}% OOS)</span>` : '';
+    this.content.innerHTML = `<div class="st-opt-controls">
+      <div class="st-opt-row">
+        <label class="st-lab-inline"><span>Param 1</span><select class="select" data-opt-field="k1">${paramOptions(c.k1)}</select></label>
+        <label class="st-lab-inline"><span>Min</span><input class="st-opt-num" type="number" step="any" data-opt-field="min1" value="${c.min1}"></label>
+        <label class="st-lab-inline"><span>Max</span><input class="st-opt-num" type="number" step="any" data-opt-field="max1" value="${c.max1}"></label>
+        <label class="st-lab-inline"><span>Step</span><input class="st-opt-num" type="number" step="any" min="0.0001" data-opt-field="step1" value="${c.step1}"></label>
+        <label class="st-lab-inline"><span>IS Split %</span><input class="st-opt-num" type="number" min="50" max="100" step="5" data-opt-field="splitPct" value="${st.splitPct}"></label>
+      </div>
+      <div class="st-opt-row">
+        <label class="st-lab-inline"><span>Param 2</span><select class="select" data-opt-field="k2">${paramOptions(c.k2, true)}</select></label>
+        <label class="st-lab-inline"><span>Min</span><input class="st-opt-num" type="number" step="any" data-opt-field="min2" value="${c.min2}"${c.k2 ? '' : ' disabled'}></label>
+        <label class="st-lab-inline"><span>Max</span><input class="st-opt-num" type="number" step="any" data-opt-field="max2" value="${c.max2}"${c.k2 ? '' : ' disabled'}></label>
+        <label class="st-lab-inline"><span>Step</span><input class="st-opt-num" type="number" step="any" min="0.0001" data-opt-field="step2" value="${c.step2}"${c.k2 ? '' : ' disabled'}></label>
+        <label class="st-lab-inline"><span>Rank</span>
+          <select class="select" data-opt-field="rankBy">
+            <option value="oosReturnPct"${st.rankBy === 'oosReturnPct' ? ' selected' : ''}>OOS Return %</option>
+            <option value="isReturnPct"${st.rankBy === 'isReturnPct' ? ' selected' : ''}>IS Return %</option>
+            <option value="isProfitFactor"${st.rankBy === 'isProfitFactor' ? ' selected' : ''}>Profit Factor</option>
+            <option value="isSharpe"${st.rankBy === 'isSharpe' ? ' selected' : ''}>Sharpe</option>
+          </select>
+        </label>
+        <button type="button" class="btn-primary" data-st="${st.running ? 'opt-cancel' : 'opt-run'}">${st.running ? 'Stop' : 'Run sweep'}</button>
+        ${prog}
+      </div>
+    </div>
+    ${rows ? `<div class="st-table-wrap"><table class="st-table st-trades">
+      <thead><tr><th>#</th><th>Parameters</th><th>IS Return</th><th>IS Win%</th><th>IS PF</th><th>IS Sharpe</th><th>IS Max DD</th><th>IS Trades</th><th>OOS Return</th><th>OOS Trades</th><th></th></tr></thead>
+      <tbody>${body || '<tr><td colspan="11" class="muted">No valid combinations returned trades.</td></tr>'}</tbody>
+    </table></div>` : `<div class="st-empty"><b>Strategy Parameter Optimizer</b><span>Sweep 1 or 2 parameters with an In-Sample / Out-of-Sample split to avoid overfitting, then click <b>Apply</b> on any row.</span></div>`}`;
+    this.content.querySelectorAll('[data-opt-field]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const f = el.dataset.optField;
+        if (f === 'splitPct') { this.optState.splitPct = Math.max(50, Math.min(100, Number(el.value) || 70)); return; }
+        if (f === 'rankBy') { this.optState.rankBy = el.value; this.renderOptimizer(entry); return; }
+        if (f === 'k1' || f === 'k2') {
+          this.optState.config[f] = el.value;
+          const p = opts.find((x) => x.key === el.value);
+          if (p) {
+            const suf = f === 'k1' ? '1' : '2';
+            this.optState.config[`min${suf}`] = p.min;
+            this.optState.config[`max${suf}`] = p.max;
+            this.optState.config[`step${suf}`] = p.step;
+          }
+          this.renderOptimizer(entry);
+          return;
+        }
+        this.optState.config[f] = Number(el.value);
+      });
+    });
+  }
+
+  async runOptimizer() {
+    const { entry } = this.current();
+    const view = this.view;
+    if (!entry || !view) return;
+    const script = scriptStore.get(entry.inst.scriptId);
+    if (!script) return;
+    const c = this.optState.config;
+    if (!c?.k1) return;
+    const v1 = buildParamValues(c.min1, c.max1, c.step1, 30);
+    const specs = [{ key: c.k1, values: v1 }];
+    if (c.k2 && c.k2 !== c.k1) {
+      const v2 = buildParamValues(c.min2, c.max2, c.step2, 15);
+      if (v2.length) specs.push({ key: c.k2, values: v2 });
+    }
+    const combos = buildParamGrid(specs, 60);
+    if (!combos.length) { this.toast('Check Min, Max, and Step values.'); return; }
+    const rg = this.range.mode === 'range' && this.range.cache?.bars?.length ? this.range.cache : null;
+    const bars = rg ? rg.bars : view.bars;
+    const tzOffset = rg ? rg.meta?.tzOffset : view.meta?.tzOffset;
+    if (!bars?.length) { this.toast('No bars loaded on chart.'); return; }
+    this.optState.abort?.abort();
+    const abort = new AbortController();
+    this.optState.running = true;
+    this.optState.abort = abort;
+    this.optState.progress = { done: 0, total: combos.length };
+    this.renderOptimizer(entry);
+    try {
+      const rows = await optimizeStrategyGrid({
+        bars,
+        tfSec: view.tf.sec,
+        symbol: view.state.symbol,
+        tzOffset,
+        code: script.code,
+        baseParams: entry.inst.params || {},
+        strategyProps: entry.inst.strategy,
+        combinations: combos,
+        splitPct: this.optState.splitPct,
+        signal: abort.signal,
+        onProgress: (p) => {
+          if (this.optState.abort !== abort) return;
+          this.optState.progress = p;
+          if (this.isOpen && this.tab === 'optimizer') this.renderOptimizer(entry);
+        },
+      });
+      if (this.optState.abort !== abort) return;
+      this.optState.results = rows;
+    } finally {
+      if (this.optState.abort === abort) {
+        this.optState.running = false;
+        if (this.isOpen && this.tab === 'optimizer') this.renderOptimizer(entry);
+      }
+    }
+  }
+
   onClick(e) {
     const act = e.target.closest('[data-st]')?.dataset.st;
     if (act === 'browse') { this.browseStrategies?.(); return; }
@@ -747,9 +1074,30 @@ export class StrategyTester {
     if (act === 'alpaca') { this.alpacaKey?.(); return; }
     if (act === 'portfolio') { this.runPortfolioBacktest(); return; }
     if (act === 'portfolio-back') { this.tableSig = null; this.render(); return; }
+    if (act === 'scan-run') { this.runWatchlistScan(); return; }
+    if (act === 'scan-cancel') { this.scanState.abort?.abort(); this.scanState.running = false; this.render(); return; }
+    if (act === 'scan-filter-all') { this.scanState.filter = 'all'; this.render(); return; }
+    if (act === 'scan-filter-active') { this.scanState.filter = 'active'; this.render(); return; }
+    if (act === 'opt-run') { this.runOptimizer(); return; }
+    if (act === 'opt-cancel') { this.optState.abort?.abort(); this.optState.running = false; this.render(); return; }
+    if (act === 'opt-apply') {
+      const idx = Number(e.target.closest('[data-opt-idx]')?.dataset.optIdx);
+      const picked = this.optSorted?.[idx];
+      const { entry } = this.current();
+      if (picked && entry && this.view) {
+        this.view.setScriptParams(entry.inst.id, picked.combo);
+        this.toast(`Applied optimized params: ${Object.entries(picked.combo).map(([k, v]) => `${k}=${v}`).join(', ')}`);
+      }
+      return;
+    }
     if (act === 'reset') {
       const { entry } = this.current();
       if (entry) { this.view.setStrategyProps(entry.inst.id, undefined); this.toast(t('st.toastDefaults')); }
+      return;
+    }
+    const scanRow = e.target.closest('tr[data-scan-sym]');
+    if (scanRow && this.onPickSymbol) {
+      this.onPickSymbol(scanRow.dataset.scanSym);
       return;
     }
     const row = e.target.closest('tr[data-ei]');

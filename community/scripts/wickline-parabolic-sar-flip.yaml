@@ -1,0 +1,39 @@
+# Parabolic SAR Flip (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Always-in trend follower: long when Parabolic SAR flips below price, short when it flips above.
+name: Parabolic SAR Flip (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  start: { title: Start, default: 0.02, min: 0.001, step: 0.01 }
+  increment: { title: Increment, default: 0.02, min: 0.001, step: 0.01 }
+  maximum: { title: Maximum, default: 0.2, min: 0.01, step: 0.05 }
+
+indicators:
+  p:
+    fn: psar
+    start: $start
+    increment: $increment
+    maximum: $maximum
+
+plots:
+  - series: p.sar
+    title: SAR
+    style: dots
+    color: "#34B886"
+
+entries:
+  - id: Long
+    side: long
+    when: p.dir == 1 and p.dir[1] == -1
+  - id: Short
+    side: short
+    when: p.dir == -1 and p.dir[1] == 1

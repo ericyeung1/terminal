@@ -94,12 +94,14 @@ console.log('every starter template runs');
   globalThis.window = { addEventListener() {} };
   globalThis.localStorage = { getItem: () => null, setItem() {} };
   const { TEMPLATES } = await import('../public/js/scripts.js');
+  const { detectScriptFormat, isStrategyCode } = await import('../public/js/strategy-spec.js');
   for (const t of TEMPLATES) {
     const r = run(t.code, 600);
     const s = r.result?.strategy;
     const output = r.ok && (r.result.plots.length > 0 || r.result.markers.length > 0);
-    check(`${t.name}`, output && (!s || s.trades.length + s.openTrades.length > 0),
-      r.ok ? `plots=${r.result.plots.length} markers=${r.result.markers.length} trades=${s?.trades.length}` : r.error);
+    const fmtOk = !isStrategyCode(t.code) || ['yaml', 'json'].includes(detectScriptFormat(t.code));
+    check(`${t.name}`, output && fmtOk && (!s || s.trades.length + s.openTrades.length > 0),
+      r.ok ? `fmt=${detectScriptFormat(t.code)} plots=${r.result.plots.length} markers=${r.result.markers.length} trades=${s?.trades.length}` : r.error);
   }
 }
 
@@ -107,7 +109,7 @@ console.log('every community script runs');
 {
   const { readdirSync, readFileSync } = await import('node:fs');
   const dir = new URL('../community/scripts/', import.meta.url);
-  for (const f of readdirSync(dir).filter((x) => x.endsWith('.js'))) {
+  for (const f of readdirSync(dir).filter((x) => /\.(?:js|ya?ml|json)$/.test(x))) {
     const r = run(readFileSync(new URL(f, dir), 'utf8'), 600);
     check(f, r.ok && (r.result.plots.length > 0 || r.result.markers.length > 0), r.error);
   }

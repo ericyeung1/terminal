@@ -1,0 +1,48 @@
+# Supertrend + ADX (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Follows Supertrend flips long and short, filtered by ADX trend strength.
+name: Supertrend + ADX (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  factor: { title: Factor, default: 3, min: 0.5, step: 0.5 }
+  atrLength: { title: ATR length, default: 10, min: 1 }
+  adxLength: { title: ADX length, default: 14, min: 2 }
+  minAdx: { title: Trade when ADX above, default: 20, min: 0 }
+
+indicators:
+  st:
+    fn: supertrend
+    factor: $factor
+    length: $atrLength
+  d:
+    fn: dmi
+    diLen: $adxLength
+    adxLen: $adxLength
+
+plots:
+  - series: st.value
+    title: Supertrend
+    color: "#34B886"
+
+entries:
+  - id: Long
+    side: long
+    when: st.direction == 1 and st.direction[1] == -1 and d.adx > minAdx
+  - id: Short
+    side: short
+    when: st.direction == -1 and st.direction[1] == 1 and d.adx > minAdx
+
+closes:
+  - id: Long
+    when: st.direction == -1 and st.direction[1] == 1
+  - id: Short
+    when: st.direction == 1 and st.direction[1] == -1

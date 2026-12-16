@@ -1,0 +1,593 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://wickline.local/schemas/strategy.v2.schema.json",
+  "title": "Wickline Strategy Schema V2 (pandas-ta + VectorBT Parity)",
+  "description": "Shared JSON Schema contract for Wickline Terminal and Google Colab (pandas-ta + VectorBT). Unit conventions: sl_stop, tp_stop, ts_stop are VectorBT decimal fractions (e.g. 0.02 = 2%); fees_pct and slippage_pct are percentage points per fill (e.g. 0.05 = 0.05%, passed to VectorBT as fees_pct / 100).",
+  "type": "object",
+  "required": ["schema_version", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "2.0",
+      "description": "Schema version identifier. Must be \"2.0\"."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "Optional stable machine identifier for the strategy."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "description": "Human-readable strategy name."
+    },
+    "shortName": {
+      "type": "string",
+      "maxLength": 30
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "overlay": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether strategy plots draw on the main price pane."
+    },
+    "precision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
+    },
+    "inputs": {
+      "description": "Optional UI-editable parameters referenced via $paramName or paramName.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              { "type": "number" },
+              { "type": "boolean" },
+              { "type": "string" },
+              { "$ref": "#/definitions/InputParam" }
+            ]
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "allOf": [
+              { "$ref": "#/definitions/InputParam" },
+              { "required": ["id"] }
+            ]
+          }
+        }
+      ]
+    },
+    "indicators": {
+      "description": "Technical indicators following pandas-ta conventions. Output series are auto-registered under deterministic pandas-ta column names (e.g. EMA_9, SMA_20, RSI_14, ATR_14, VWAP_D, MACD_12_26_9 / MACDh_12_26_9 / MACDs_12_26_9, BBL_20_2.0 / BBM_20_2.0 / BBU_20_2.0) and any explicit alias.",
+      "oneOf": [
+        {
+          "type": "array",
+          "items": { "$ref": "#/definitions/IndicatorDef" }
+        },
+        {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/definitions/IndicatorDef" }
+        }
+      ]
+    },
+    "execution": {
+      "$ref": "#/definitions/ExecutionConfig"
+    },
+    "risk": {
+      "$ref": "#/definitions/RiskConfig"
+    },
+    "freq": {
+      "$ref": "#/definitions/Freq",
+      "description": "Optional top-level shorthand for execution.freq."
+    },
+    "session": {
+      "$ref": "#/definitions/SessionMode",
+      "description": "Optional top-level shorthand for execution.session."
+    },
+    "fill_timing": {
+      "$ref": "#/definitions/FillTiming",
+      "description": "Optional top-level shorthand for execution.fill_timing."
+    },
+    "fees_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10,
+      "description": "Optional top-level shorthand for execution.fees_pct (percentage points per fill, e.g. 0.05 = 0.05%)."
+    },
+    "slippage_pct": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 10,
+      "description": "Optional top-level shorthand for execution.slippage_pct (percentage points per fill, e.g. 0.02 = 0.02%)."
+    },
+    "sl_stop": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Optional top-level shorthand for risk.sl_stop (VectorBT decimal fraction, e.g. 0.02 = 2%)."
+    },
+    "tp_stop": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 10,
+      "description": "Optional top-level shorthand for risk.tp_stop (VectorBT decimal fraction, e.g. 0.05 = 5%)."
+    },
+    "ts_stop": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Optional top-level shorthand for risk.ts_stop (VectorBT trailing stop decimal fraction, e.g. 0.03 = 3%)."
+    },
+    "rules": {
+      "$ref": "#/definitions/RulesBlock"
+    },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/EntryRule" }
+    },
+    "closes": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/CloseRule" }
+    },
+    "plots": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "string", "minLength": 1 },
+          { "$ref": "#/definitions/PlotDef" }
+        ]
+      }
+    },
+    "hlines": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "number" },
+          { "type": "string" },
+          {
+            "type": "object",
+            "required": ["price"],
+            "properties": {
+              "price": { "type": ["number", "string"] },
+              "color": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "fills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from", "to"],
+        "properties": {
+          "from": { "type": ["string", "number"] },
+          "to": { "type": ["string", "number"] },
+          "color": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "markers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["when"],
+        "properties": {
+          "when": { "$ref": "#/definitions/RuleNode" },
+          "position": { "type": "string", "enum": ["above", "below", "inside", "aboveBar", "belowBar", "inBar"] },
+          "shape": { "type": "string", "enum": ["up", "down", "arrowUp", "arrowDown", "circle", "square"] },
+          "color": { "type": "string" },
+          "text": { "type": "string", "maxLength": 20 },
+          "size": { "type": "number", "minimum": 0, "maximum": 4 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "backtest_meta": {
+      "$ref": "#/definitions/BacktestMeta"
+    }
+  },
+  "definitions": {
+    "SourceKey": {
+      "type": "string",
+      "enum": ["open", "high", "low", "close", "volume"],
+      "description": "Lowercase OHLCV source column matching pandas-ta / pandas DataFrame conventions."
+    },
+    "NumOrRef": {
+      "oneOf": [
+        { "type": "number" },
+        { "type": "string", "pattern": "^\\$?[A-Za-z_][A-Za-z0-9_]*$" }
+      ]
+    },
+    "InputParam": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "title": { "type": "string", "maxLength": 60 },
+        "default": { "type": ["number", "boolean", "string"] },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "step": { "type": "number" },
+        "type": { "type": "string", "enum": ["number", "bool", "text", "select", "color"] },
+        "options": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": false
+    },
+    "IndicatorDef": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["ema", "sma", "rsi", "macd", "bbands", "atr", "vwap"],
+          "description": "Lowercase pandas-ta indicator name."
+        },
+        "alias": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+          "description": "Optional explicit alias for single-output indicators (or prefix for multi-output). Canonical pandas-ta names (e.g. EMA_9, RSI_14, ATR_14, VWAP_D, MACD_12_26_9, BBL_20_2.0) are always registered."
+        },
+        "source": {
+          "$ref": "#/definitions/SourceKey",
+          "default": "close"
+        },
+        "length": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Lookback period for ema, sma, rsi, bbands, atr."
+        },
+        "fast": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Fast EMA period for macd (default 12)."
+        },
+        "slow": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Slow EMA period for macd (default 26)."
+        },
+        "signal": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Signal EMA period for macd (default 9)."
+        },
+        "std": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Standard deviation multiplier for bbands (default 2.0)."
+        },
+        "ddof": {
+          "type": "integer",
+          "enum": [0, 1],
+          "default": 0,
+          "description": "Delta degrees of freedom for bbands stdev (default 0, matching pandas-ta bbands)."
+        },
+        "anchor": {
+          "type": "string",
+          "enum": ["D", "session", "utc_day", "et_day", "rth"],
+          "default": "D",
+          "description": "VWAP reset boundary: D / et_day / session resets per America/New_York trading day (or UTC day for 24x7 crypto); utc_day resets at 00:00 UTC; rth resets at 09:30 America/New_York."
+        },
+        "output": {
+          "type": "string",
+          "description": "Optional sub-output selector for multi-output indicators when binding a single alias (e.g. macd, signal, hist, lower, mid, upper)."
+        }
+      }
+    },
+    "Freq": {
+      "type": "string",
+      "enum": ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w"],
+      "description": "Bar frequency matching VectorBT / pandas frequency semantics."
+    },
+    "SessionMode": {
+      "type": "string",
+      "enum": ["rth", "extended", "24x7"],
+      "default": "extended",
+      "description": "Trading session filter for signals/entries: rth = US Regular Trading Hours (09:30-16:00 ET), extended = pre+rth+post, 24x7 = all bars (crypto/FX)."
+    },
+    "FillTiming": {
+      "type": "string",
+      "enum": ["next_open", "same_close"],
+      "default": "next_open",
+      "description": "Order fill convention matching VectorBT: next_open fills bar i signal at bar i+1 open (zero lookahead); same_close fills at bar i close."
+    },
+    "ExecutionConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "freq": { "$ref": "#/definitions/Freq" },
+        "session": { "$ref": "#/definitions/SessionMode" },
+        "fill_timing": { "$ref": "#/definitions/FillTiming" },
+        "capital": { "type": "number", "exclusiveMinimum": 0, "default": 10000 },
+        "size": {
+          "oneOf": [
+            { "type": "number", "exclusiveMinimum": 0 },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "percent": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+                "cash": { "type": "number", "exclusiveMinimum": 0 },
+                "qty": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            }
+          ]
+        },
+        "pyramiding": { "type": "integer", "minimum": 1, "default": 1 },
+        "fees_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 0,
+          "description": "Commission per fill in percentage points (e.g. 0.05 = 0.05% = 5 bps; VectorBT fees = fees_pct / 100)."
+        },
+        "slippage_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 0,
+          "description": "Adverse slippage per fill in percentage points (e.g. 0.02 = 0.02% = 2 bps; VectorBT slippage = slippage_pct / 100)."
+        },
+        "intrabar_order": {
+          "type": "string",
+          "enum": ["stop_first", "target_first"],
+          "default": "stop_first"
+        },
+        "sl_stop": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Optional stop-loss decimal fraction (e.g. 0.02 = 2%)."
+        },
+        "tp_stop": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 10,
+          "description": "Optional take-profit decimal fraction (e.g. 0.05 = 5%)."
+        },
+        "ts_stop": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Optional trailing-stop decimal fraction (e.g. 0.03 = 3%)."
+        }
+      }
+    },
+    "RiskConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sl_stop": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Stop-loss as VectorBT decimal fraction (e.g. 0.02 = 2%)."
+        },
+        "tp_stop": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 10,
+          "description": "Take-profit as VectorBT decimal fraction (e.g. 0.05 = 5%)."
+        },
+        "ts_stop": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Trailing stop as VectorBT decimal fraction (e.g. 0.03 = 3%)."
+        },
+        "max_bars": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Optional maximum holding period in bars."
+        },
+        "intrabar_order": {
+          "type": "string",
+          "enum": ["stop_first", "target_first"],
+          "default": "stop_first"
+        }
+      }
+    },
+    "Operand": {
+      "description": "Scalar number, series/indicator reference name (e.g. close, EMA_9, RSI_14, $param), or shifted reference object with non-negative bar offset.",
+      "oneOf": [
+        { "type": "number" },
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["ref"],
+          "additionalProperties": false,
+          "properties": {
+            "ref": { "type": "string", "minLength": 1 },
+            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["value"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number" }
+          }
+        }
+      ]
+    },
+    "CompareLeaf": {
+      "type": "object",
+      "required": ["op", "left"],
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [">", "<", ">=", "<=", "==", "cross_above", "cross_below", "between"]
+        },
+        "left": { "$ref": "#/definitions/Operand" },
+        "right": {
+          "oneOf": [
+            { "$ref": "#/definitions/Operand" },
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "$ref": "#/definitions/Operand" }
+            }
+          ]
+        },
+        "min": { "$ref": "#/definitions/Operand" },
+        "max": { "$ref": "#/definitions/Operand" },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Optional bar lag applied to the evaluated predicate (e.g. offset: 1 checks condition on the previous bar)."
+        },
+        "left_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Optional bar lag applied specifically to the left operand."
+        },
+        "right_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Optional bar lag applied specifically to the right operand."
+        }
+      }
+    },
+    "RuleNode": {
+      "description": "Vectorized boolean rule tree node: logical combinator (and, or, not) or comparison leaf.",
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "required": ["and"],
+          "additionalProperties": false,
+          "properties": {
+            "and": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/definitions/RuleNode" }
+            },
+            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["or"],
+          "additionalProperties": false,
+          "properties": {
+            "or": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/definitions/RuleNode" }
+            },
+            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["not"],
+          "additionalProperties": false,
+          "properties": {
+            "not": { "$ref": "#/definitions/RuleNode" },
+            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        },
+        { "$ref": "#/definitions/CompareLeaf" }
+      ]
+    },
+    "EntryRule": {
+      "type": "object",
+      "required": ["side", "when"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "side": { "type": "string", "enum": ["long", "short"] },
+        "when": { "$ref": "#/definitions/RuleNode" },
+        "qty": { "$ref": "#/definitions/NumOrRef" },
+        "comment": { "type": "string", "maxLength": 60 }
+      }
+    },
+    "CloseRule": {
+      "type": "object",
+      "required": ["when"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": ["string", "null"], "maxLength": 40 },
+        "when": { "$ref": "#/definitions/RuleNode" },
+        "comment": { "type": "string", "maxLength": 60 }
+      }
+    },
+    "RulesBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "long_entry": { "$ref": "#/definitions/RuleNode" },
+        "long_exit": { "$ref": "#/definitions/RuleNode" },
+        "short_entry": { "$ref": "#/definitions/RuleNode" },
+        "short_exit": { "$ref": "#/definitions/RuleNode" },
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/EntryRule" }
+        },
+        "closes": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/CloseRule" }
+        }
+      }
+    },
+    "PlotDef": {
+      "type": "object",
+      "required": ["series"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "maxLength": 40 },
+        "series": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "maxLength": 40 },
+        "color": { "type": "string", "maxLength": 48 },
+        "style": { "type": "string", "enum": ["line", "histogram", "dots", "step"] },
+        "width": { "type": "number", "minimum": 1, "maximum": 4 }
+      }
+    },
+    "BacktestMeta": {
+      "type": "object",
+      "description": "Optional out-of-sample / Colab backtest metadata preserved with the strategy and displayed in the Wickline UI.",
+      "additionalProperties": true,
+      "properties": {
+        "engine": { "type": "string", "maxLength": 40 },
+        "symbol": { "type": "string", "maxLength": 32 },
+        "freq": { "type": "string", "maxLength": 16 },
+        "sharpe": { "type": ["number", "null"] },
+        "sortino": { "type": ["number", "null"] },
+        "max_drawdown_pct": { "type": ["number", "null"] },
+        "win_rate_pct": { "type": ["number", "null"] },
+        "total_return_pct": { "type": ["number", "null"] },
+        "profit_factor": { "type": ["number", "null"] },
+        "trade_count": { "type": ["integer", "null"], "minimum": 0 },
+        "date_range": {
+          "oneOf": [
+            { "type": "string", "maxLength": 40 },
+            {
+              "type": "object",
+              "properties": {
+                "start": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}" },
+                "end": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}" }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "oos": { "type": "boolean" },
+        "generated_at": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 300 }
+      }
+    }
+  }
+}

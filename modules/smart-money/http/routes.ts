@@ -8,7 +8,7 @@ import type { SmartMoneyApplication } from '../application/service.ts';
 import type { Clock, SignalFilters, SmartMoneyStore, WalletFilters } from '../application/ports.ts';
 import { SNAPSHOT_KIND, SnapshotRequestError, type SnapshotExportParams } from '../application/snapshots.ts';
 import { computeLiveRanking } from '../domain/ranking.ts';
-import type { HistoricalReplaySnapshot } from '../adapters/historical-replay-provider.ts';
+import type { HistoricalReplaySnapshot, SmartMoneySeriesResult } from '../adapters/historical-replay-provider.ts';
 
 type SendJson = (res: ServerResponse, status: number, body: unknown) => void;
 
@@ -34,6 +34,10 @@ export interface SmartMoneyHttpContext {
     asOfMs: number,
     options?: { instrumentId?: string; chartSymbol?: string },
   ) => Promise<HistoricalReplaySnapshot | null>;
+  fetchSeries?: (
+    symbol: string,
+    options?: { fromMs?: number; toMs?: number },
+  ) => Promise<SmartMoneySeriesResult | null>;
   getWarnings?: () => string[];
   addTrackedWallet?: (input: { chain: string; address: string; label: string; category?: string }) => Promise<unknown>;
   deleteTrackedWallet?: (walletId: string) => Promise<boolean>;
@@ -598,6 +602,43 @@ export function createSmartMoneyHttpRoutes({
     return true;
   };
 
+  const handleSeries: ModuleRouteSpec['handler'] = async (url, req, res) => {
+    const auth = requireContext(req, res);
+    if (!auth) return true;
+    const symbol = String(url.searchParams.get('symbol') || url.searchParams.get('chartSymbol') || '').trim().slice(0, 64);
+    if (!symbol) {
+      sendJson(res, 400, { error: 'symbol query parameter is required.', code: 'missing_symbol' });
+      return true;
+    }
+    const parseTs = (name: string): number | undefined | null => {
+      const raw = String(url.searchParams.get(name) || '').trim();
+      if (!raw) return undefined;
+      if (/^\d+(?:\.\d+)?$/.test(raw)) {
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        return n < 1e12 ? Math.floor(n * 1000) : Math.floor(n);
+      }
+      const parsed = Date.parse(raw);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    };
+    const fromMs = parseTs('from');
+    const toMs = parseTs('to');
+    if (fromMs === null || toMs === null) {
+      sendJson(res, 400, { error: 'Invalid from/to timestamp.', code: 'invalid_range' });
+      return true;
+    }
+    const series = auth.ctx.fetchSeries
+      ? await auth.ctx.fetchSeries(symbol, { fromMs, toMs })
+      : null;
+    res.setHeader('Cache-Control', 'no-store');
+    sendJson(res, 200, {
+      schemaVersion: 1,
+      symbol,
+      ...(series || { coin: null, supported: false, sources: [], fromSec: 0, toSec: 0, points: [] }),
+    });
+    return true;
+  };
+
   return [
     { path: '/api/modules/smart-money/health', method: 'GET', securityClass: 'private-read', handler: handleHealth },
     { path: '/api/modules/smart-money/signals', method: 'GET', securityClass: 'private-read', handler: handleSignals },
@@ -605,6 +646,7 @@ export function createSmartMoneyHttpRoutes({
     { path: '/api/modules/smart-money/wallets', method: 'POST', securityClass: 'private-mutation', handler: handleAddWallet },
     { path: '/api/modules/smart-money/wallets', method: 'DELETE', securityClass: 'private-mutation', handler: handleDeleteWallet },
     { path: '/api/modules/smart-money/flow', method: 'GET', securityClass: 'private-read', handler: handleFlow },
+    { path: '/api/modules/smart-money/series', method: 'GET', securityClass: 'private-read', handler: handleSeries },
     { path: '/api/modules/smart-money/ranking', method: 'GET', securityClass: 'private-read', handler: handleRanking },
     { path: '/api/modules/smart-money/rankings', method: 'GET', securityClass: 'private-read', handler: handleRanking },
     { path: '/api/modules/smart-money/refresh', method: 'POST', securityClass: 'private-mutation', handler: handleRefresh },

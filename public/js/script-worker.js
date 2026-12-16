@@ -78,10 +78,15 @@ function run({ code, data, inputs = {}, ctx = {} }) {
   const time = col('time'), open = col('open'), high = col('high'), low = col('low'), close = col('close'), volume = col('volume');
   // Keep chart coordinates and legacy scripts unchanged. UTC is a separate, read-only series.
   const offset = Number.isFinite(ctx.tzOffset) ? ctx.tzOffset : 0;
+  const wantUtc = usesUtcTime(code) || Boolean(ctx.smartMoney) || Boolean(data.utcTime);
   const time_utc = usesUtcTime(code)
     ? Object.freeze(time.map((t, i) => Number.isFinite(data.utcTime?.[i]) ? data.utcTime[i] : t - offset))
     : undefined;
-  const bars = time.map((t, i) => ({ time: t, open: open[i], high: high[i], low: low[i], close: close[i], volume: volume[i] }));
+  const bars = time.map((t, i) => ({
+    time: t,
+    ...(wantUtc && Number.isFinite(data.utcTime?.[i]) ? { utcTime: data.utcTime[i] } : {}),
+    open: open[i], high: high[i], low: low[i], close: close[i], volume: volume[i],
+  }));
   const hl2 = bars.map((b) => (b.high + b.low) / 2);
   const hlc3 = bars.map((b) => (b.high + b.low + b.close) / 3);
   const ohlc4 = bars.map((b) => (b.open + b.high + b.low + b.close) / 4);
@@ -115,7 +120,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
   Object.freeze(ta);
 
   // --- strategy (backtesting) ------------------------------------------------
-  const strat = { declared: false, props: {}, entries: [], closes: [], exits: [], onBar: null, validation: null, apexMeta: null };
+  const strat = { declared: false, props: {}, entries: [], closes: [], exits: [], onBar: null, validation: null, apexMeta: null, backtestMeta: null, schemaVersion: null };
   const toWhen = (when, what) => {
     if (when === undefined || when === true) return true;
     if (when === false || when == null) return false;
@@ -164,6 +169,9 @@ function run({ code, data, inputs = {}, ctx = {} }) {
       dataStartTs: opts.dataStartTs,
       dataEndTs: opts.dataEndTs,
       atrSeries: opts.atrSeries,
+      session: opts.session,
+      freq: opts.freq,
+      tzOffset: opts.tzOffset,
     };
   };
   strategy.entry = (id, direction, when = true, opts = {}) => {
@@ -316,6 +324,12 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     if (strat.apexMeta) {
       report.apexMeta = strat.apexMeta;
     }
+    if (strat.backtestMeta) {
+      report.backtestMeta = strat.backtestMeta;
+    }
+    if (strat.schemaVersion) {
+      report.schemaVersion = strat.schemaVersion;
+    }
     // Strip non-serializable / large scratch arrays from props sent back to UI
     if (report.props && 'atrSeries' in report.props) {
       report.props = { ...report.props, atrSeries: null };
@@ -344,8 +358,12 @@ function run({ code, data, inputs = {}, ctx = {} }) {
         ...api,
         _bars: bars,
         _benchmarkBars: unpackBench(ctx.benchmark),
+        _smartMoney: ctx.smartMoney || null,
+        _tzOffset: offset,
         _setValidation: (fn) => { strat.validation = fn; },
         _setApexMeta: (m) => { strat.apexMeta = m; },
+        _setBacktestMeta: (m) => { strat.backtestMeta = m; },
+        _setSchemaVersion: (v) => { strat.schemaVersion = v; },
       };
       runDeclarativeSpec(code, specApi);
       finalizeStrategy();

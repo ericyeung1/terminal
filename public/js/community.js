@@ -9,6 +9,7 @@
 
 import { apiUrl, dataMode, isServerMode } from './env.js';
 import { scriptStore } from './scripts.js';
+import { detectScriptFormat } from './strategy-spec.js';
 import { $, esc, store } from './util.js';
 import { t, lang, locale } from './i18n.js';
 
@@ -44,7 +45,7 @@ export function canRunCommunity() {
 function cleanList(raw) {
   const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
   return (Array.isArray(raw?.scripts) ? raw.scripts : [])
-    .filter((s) => s && /^[a-z0-9-]{1,80}$/.test(s.id) && /^scripts\/[a-z0-9-]{1,80}\.js$/.test(s.file))
+    .filter((s) => s && /^[a-z0-9-]{1,80}$/.test(s.id) && /^scripts\/[a-z0-9-]{1,80}\.(?:js|ya?ml|json)$/.test(s.file))
     .map((s) => ({
       id: s.id, file: s.file,
       issue: Number.isInteger(s.issue) && s.issue > 0 ? s.issue : null,
@@ -218,11 +219,16 @@ export function installCommunity(entry, { update = false } = {}) {
   if (!installing.has(key)) {
     const job = (async () => {
       const copy = installedCopy(entry);
-      if (copy && !update) return copy.id;
+      const upgradeLegacyStrategy = Boolean(
+        copy && !update && entry.kind === 'strategy' && isOfficial(entry)
+        && /\.(?:ya?ml|json)$/.test(entry.file || '')
+        && detectScriptFormat(copy.code) === 'js',
+      );
+      if (copy && !update && !upgradeLegacyStrategy) return copy.id;
       const code = await fetchCommunityCode(entry);
       return scriptStore.save({
         id: copy?.id,
-        name: copy?.name || entry.name,
+        name: upgradeLegacyStrategy ? entry.name : (copy?.name || entry.name),
         code,
         community: { id: entry.id, updated: entry.updated, author: entry.author, issue: entry.issue },
       });

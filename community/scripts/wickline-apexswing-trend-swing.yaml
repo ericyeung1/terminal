@@ -1,0 +1,52 @@
+# ApexSwing Trend Swing (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# ApexSwing Lab 6-section declarative YAML strategy
+strategy_id: apex_trend_swing_v1
+name: ApexSwing Trend Swing (YAML)
+thesis: Enter long on trend alignment + MACD rising inflection with partial scale-out and breakeven stop.
+direction: long
+universe: [AAPL, NVDA, MSFT]
+timeframe: 1d
+
+entry:
+  require_all:
+    - ema_fast_above_slow: true
+    - macd_histogram_turns_positive: true
+    - close_above_sma: 20
+
+exit:
+  any_of:
+    - macd_histogram_turns_negative: true
+    - close_below_ema: 21
+  time_stop_days: 20
+
+risk:
+  initial_capital: 100000
+  position_sizing: percent_equity_risk
+  risk_per_trade: 1.0
+  max_position_pct_equity: 25
+  max_open_positions: 1
+  daily_loss_limit_pct: 3.0
+  stop_loss_pct: 3.0
+  take_profit_pct: 9.0
+  scale_out_pct: 50
+  scale_out_at_r: 1.5
+  move_stop_to_breakeven_at_r: 1.0
+  intrabar_fill_order: stop_first
+
+costs:
+  commission_per_share: 0.005
+  slippage_bps: 5
+  borrow_fee_annual_pct: 0
+
+validation:
+  walk_forward:
+    train_window: 160
+    test_window: 60
+    step: 60
+    mode: rolling
+    purge_bars: 5
+    embargo_bars: 2
+  holdout:
+    last_pct: 20

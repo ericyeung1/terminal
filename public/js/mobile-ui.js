@@ -199,7 +199,7 @@
     },
     {
       title: 'Display & Settings',
-      items: [['settings-btn', 'Settings'], ['appearance-btn', 'Colors'], ['theme-btn', 'Light/Dark']],
+      items: [['settings-btn', 'Settings']],
     },
   ];
 

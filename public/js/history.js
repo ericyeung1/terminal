@@ -3,15 +3,27 @@
 // (env.js hasHistory()); every call carries X-Wickline, which the server requires.
 
 import { apiUrl, dataMode, hasHistory } from './env.js';
-import { csrfHeaders } from './session.js';
+import { authHeaders, csrfHeaders } from './session.js';
 
 const HEADERS = { 'X-Wickline': '1' };
 
-async function call(path, body) {
-  const init = body === undefined
-    ? { headers: HEADERS }
-    : { method: 'POST', headers: await csrfHeaders({ ...HEADERS, 'Content-Type': 'application/json' }), body: JSON.stringify(body) };
+async function call(path, body, retried = false) {
+  const isPost = body !== undefined;
+  const init = isPost
+    ? {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: await csrfHeaders({ ...HEADERS, 'Content-Type': 'application/json' }, { force: retried }),
+      body: JSON.stringify(body),
+    }
+    : {
+      credentials: 'same-origin',
+      headers: await authHeaders(HEADERS, { force: retried }),
+    };
   const r = await fetch(apiUrl(`api/history/${path}`), init);
+  if ((r.status === 401 || r.status === 403) && !retried) {
+    return call(path, body, true);
+  }
   const j = await r.json().catch(() => null);
   if (!r.ok) throw Object.assign(new Error(j?.error || `HTTP ${r.status}`), { status: r.status, code: j?.code });
   return j;

@@ -313,6 +313,13 @@ export class MultiChainLiveSignalProvider implements SignalProvider {
     return this.replayProvider.pullAt(asOfMs, options);
   }
 
+  pullSeries(
+    symbol: string,
+    options: { fromMs?: number; toMs?: number } = {},
+  ) {
+    return this.replayProvider.pullSeries(symbol, options);
+  }
+
   getFlowMetrics(filters: {
     instrumentId?: string;
     metric?: string;

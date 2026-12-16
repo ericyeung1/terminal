@@ -1,0 +1,72 @@
+# Squeeze Breakout (YAML)
+# Wickline community strategy by Wickline, shared under the MIT license.
+
+# Bollinger volatility squeeze breakout with trailing stop.
+name: Squeeze Breakout (YAML)
+overlay: true
+
+strategy:
+  capital: 10000
+  size:
+    percent: 100
+  commission: 0.1
+  fillOn: open
+
+inputs:
+  length: { title: Length, default: 20, min: 2 }
+  mult: { title: StdDev, default: 2, min: 0.5, step: 0.1 }
+  lookback: { title: "Squeeze: narrowest in (bars)", default: 60, min: 5 }
+  win: { title: "Breakout within (bars)", default: 10, min: 1 }
+  trail: { title: Trailing stop %, default: 3, min: 0.5, step: 0.5 }
+
+indicators:
+  b:
+    fn: bb
+    source: close
+    length: $length
+    mult: $mult
+  width: "(b.upper - b.lower) / b.basis"
+  narrowest:
+    fn: lowest
+    source: width
+    length: $lookback
+  sqFlag: "iff(width <= narrowest * 1.05, 1, 0)"
+  recentSqueeze:
+    fn: highest
+    source: sqFlag
+    length: $win
+
+plots:
+  - id: upperPlot
+    series: b.upper
+    title: Upper
+    color: "#4FA3F7"
+  - series: b.basis
+    title: Basis
+    color: "#8E8A82"
+  - id: lowerPlot
+    series: b.lower
+    title: Lower
+    color: "#4FA3F7"
+
+fills:
+  - from: upperPlot
+    to: lowerPlot
+    color: "rgba(79, 163, 247, 0.06)"
+
+markers:
+  - when: sqFlag == 1 and sqFlag[1] == 0
+    position: below
+    shape: circle
+    color: "#FFB300"
+
+entries:
+  - id: Long
+    side: long
+    when: close > b.upper and recentSqueeze == 1 and not (close[1] > b.upper[1] and recentSqueeze[1] == 1)
+  - id: Short
+    side: short
+    when: close < b.lower and recentSqueeze == 1 and not (close[1] < b.lower[1] and recentSqueeze[1] == 1)
+
+exits:
+  - trailing: $trail

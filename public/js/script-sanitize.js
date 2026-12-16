@@ -294,6 +294,36 @@ export function sanitizeReport(r, bars, budget = new Budget(MAX_RESULT_VALUES)) 
     };
   }
 
+  let backtestMeta = null;
+  if (r.backtestMeta && typeof r.backtestMeta === 'object' && !Array.isArray(r.backtestMeta)) {
+    const bm = r.backtestMeta;
+    let dateRange = null;
+    if (typeof bm.date_range === 'string' && bm.date_range.trim()) {
+      dateRange = str(bm.date_range.trim(), 40);
+    } else if (bm.date_range && typeof bm.date_range === 'object' && !Array.isArray(bm.date_range)) {
+      const start = str(bm.date_range.start, 20);
+      const end = str(bm.date_range.end, 20);
+      if (start || end) dateRange = { start, end };
+    }
+    backtestMeta = {
+      engine: str(bm.engine, 40),
+      symbol: str(bm.symbol, 32),
+      freq: str(bm.freq, 16),
+      sharpe: numOrNull(bm.sharpe),
+      sortino: numOrNull(bm.sortino),
+      max_drawdown_pct: numOrNull(bm.max_drawdown_pct),
+      win_rate_pct: numOrNull(bm.win_rate_pct),
+      total_return_pct: numOrNull(bm.total_return_pct),
+      profit_factor: numOrNull(bm.profit_factor),
+      trade_count: bm.trade_count == null ? null : Math.max(0, Math.floor(numOr(bm.trade_count, 0))),
+      date_range: dateRange,
+      oos: bm.oos === undefined ? null : !!bm.oos,
+      generated_at: str(bm.generated_at, 40),
+      notes: str(bm.notes, 300),
+    };
+  }
+  const schemaVersion = r.schemaVersion ? str(r.schemaVersion, 16) : null;
+
   const summary = r.summary && typeof r.summary === 'object' ? r.summary : {};
   const out = {
     props: {
@@ -321,6 +351,8 @@ export function sanitizeReport(r, bars, budget = new Budget(MAX_RESULT_VALUES)) 
       timeStopDays: numOr(P.timeStopDays, 0),
       requireMinProfitPct: optNum(P.requireMinProfitPct) ?? null,
       assetClass: oneOf(P.assetClass, ['auto', 'equity', 'crypto'], 'auto'),
+      session: P.session ? oneOf(P.session, ['rth', 'extended', '24x7'], null) : null,
+      freq: P.freq ? str(P.freq, 16) : null,
     },
     trades: trades.map((t) => flat(t, TRADE)),
     openTrades: openTrades.map((t) => flat(t, OPEN_TRADE)),
@@ -333,6 +365,8 @@ export function sanitizeReport(r, bars, budget = new Budget(MAX_RESULT_VALUES)) 
   };
   if (validation) out.validation = validation;
   if (apexMeta) out.apexMeta = apexMeta;
+  if (backtestMeta) out.backtestMeta = backtestMeta;
+  if (schemaVersion) out.schemaVersion = schemaVersion;
   return out;
 }
 
