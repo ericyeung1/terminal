@@ -321,13 +321,25 @@ export class VolumeProfilePrimitive {
   draw(target) {
     if (this.hidden || !this.chart || !this.series) return;
     const spec = this.getSpec?.();
-    if (!spec?.bars?.length) return;
+    const bars = spec?.bars;
+    if (!bars?.length) return;
     const range = this.chart.timeScale().getVisibleLogicalRange();
     if (!range) return;
-    const prof = computeVolumeProfile(spec.bars, range.from, range.to, {
-      rows: spec.rows ?? 24,
-      vaPct: spec.vaPct ?? 70,
-    });
+    const loIdx = Math.max(0, Math.floor(range.from));
+    const hiIdx = Math.min(bars.length - 1, Math.ceil(range.to));
+    if (hiIdx < loIdx) return;
+    const rows = spec.rows ?? 24;
+    const vaPct = spec.vaPct ?? 70;
+    const bLo = bars[loIdx];
+    const bHi = bars[hiIdx];
+    const cacheKey = `${bars.length}|${loIdx}|${hiIdx}|${bLo?.time}|${bHi?.time}|${bHi?.close}|${bHi?.high}|${bHi?.low}|${bHi?.volume}|${rows}|${vaPct}`;
+    let prof = this._cacheProf;
+    if (this._cacheKey !== cacheKey || this._cacheBars !== bars) {
+      prof = computeVolumeProfile(bars, loIdx, hiIdx, { rows, vaPct });
+      this._cacheProf = prof;
+      this._cacheKey = cacheKey;
+      this._cacheBars = bars;
+    }
     if (!prof || !(prof.maxVol > 0)) return;
 
     const widthPct = Math.max(8, Math.min(50, Number(spec.widthPct) || 24)) / 100;

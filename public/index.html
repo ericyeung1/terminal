@@ -133,6 +133,17 @@
 
   <main class="workspace">
     <div id="charts" class="charts" data-layout="1" aria-label="Charts" data-i18n-aria-label="app.charts"></div>
+    <div id="workspace-dock" class="ws-dock" hidden>
+      <div class="ws-dock-resize" title="Drag to resize" data-i18n-title="common.dragToResize"></div>
+      <div class="ws-dock-bar" hidden>
+        <div class="ws-dock-tabs" role="tablist" aria-label="Open workspace panels"></div>
+        <div class="ws-dock-actions">
+          <button id="ws-dock-swap" class="tb-btn ws-dock-act" type="button" hidden title="Swap left and right panels" aria-label="Swap left and right panels">⇄</button>
+          <button id="ws-dock-mode" class="tb-btn ws-dock-act" type="button" title="Toggle side-by-side split or tabbed view"></button>
+          <button id="ws-dock-close-all" class="tb-btn icon ws-dock-act" type="button" title="Close all bottom panels" aria-label="Close all bottom panels">×</button>
+        </div>
+      </div>
+      <div class="ws-dock-panes">
     <section id="editor" class="editor" hidden aria-label="Script editor" data-i18n-aria-label="app.ed.title">
       <div class="ed-resize" title="Drag to resize" data-i18n-title="common.dragToResize"></div>
       <div class="ed-bar">
@@ -146,6 +157,7 @@
         <button id="ed-add" class="btn-primary" title="Save and add to the active chart (Ctrl+Enter)" data-i18n-title="app.ed.addTip" data-i18n="app.ed.add">Add to chart</button>
         <button id="ed-delete" class="tb-btn" title="Delete this script" data-i18n-title="app.ed.deleteTip" data-i18n="common.delete">Delete</button>
         <button id="ed-publish" class="tb-btn" title="Share this script with every Wickline user (Community tab)" data-i18n-title="app.ed.publishTip" data-i18n="app.ed.publish">Publish</button>
+        <button id="ed-schema" class="tb-btn" title="Download strategy.schema.json validator to share with an AI or Colab">Schema ⬇</button>
         <span class="spacer"></span>
         <button id="ed-docs" class="tb-btn on" data-i18n="app.ed.docs">API reference</button>
         <button id="ed-close" class="tb-btn icon" title="Close" aria-label="Close" data-i18n-title="common.close" data-i18n-aria-label="common.close">×</button>
@@ -323,6 +335,7 @@
         <select id="st-select" class="select ed-select" aria-label="Strategy" title="Switch between the strategies on this chart" data-i18n-aria-label="app.st.strategy" data-i18n-title="app.st.switchTip"></select>
         <button id="st-add" class="tb-btn st-add" title="Add a YAML/JSON strategy to this chart" data-i18n-title="app.st.addTip"><span aria-hidden="true">+</span> <span data-i18n="app.st.add">Strategy</span></button>
         <button id="st-import" class="tb-btn" title="Create or edit a YAML/JSON strategy in the Script editor">YAML / JSON</button>
+        <button id="st-schema" class="tb-btn" title="Download strategy.schema.json validator to share with an AI or Colab">Schema ⬇</button>
         <span id="st-symbol" class="muted st-symbol"></span>
         <div class="st-tabs" role="tablist">
           <button data-st-tab="overview" class="on" data-i18n="app.st.overview">Overview</button>
@@ -337,6 +350,9 @@
       </div>
       <div id="st-content" class="st-content"></div>
     </section>
+        <div class="ws-dock-splitter" hidden title="Drag to adjust split width (double-click to reset)" role="separator" aria-orientation="vertical"></div>
+      </div>
+    </div>
   </main>
 
   <aside class="watchlist" id="watchlist" aria-label="Side panel" data-i18n-aria-label="app.side.aria">

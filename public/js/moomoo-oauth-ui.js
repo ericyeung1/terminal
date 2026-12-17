@@ -10,6 +10,12 @@ function updateMoomooBadge(connected) {
     : 'Moomoo OAuth not connected — open Settings → Data sources to connect';
 }
 
+function formatCallbackUrl(status) {
+  const fallback = `${window.location.origin}/api/moomoo/oauth/callback`;
+  const uri = typeof status?.redirectUri === 'string' && status.redirectUri.trim() ? status.redirectUri.trim() : fallback;
+  return uri;
+}
+
 async function refreshMoomooOAuthUi() {
   const connectBtn = document.getElementById('set-moomoo-oauth-connect');
   const disconnectBtn = document.getElementById('set-moomoo-oauth-disconnect');
@@ -17,16 +23,20 @@ async function refreshMoomooOAuthUi() {
   const resEl = document.getElementById('set-moomoo-oauth-result');
   if (!connectBtn) return;
   try {
-    const r = await fetch('/api/moomoo-oauth/status');
+    const r = await fetch('/api/moomoo-oauth/status', {
+      credentials: 'include',
+      headers: { 'X-Wickline': '1' },
+    });
     const st = await r.json();
     updateMoomooBadge(Boolean(st.connected));
     connectBtn.hidden = Boolean(st.connected);
     disconnectBtn.hidden = !st.connected;
     testBtn.hidden = !st.connected;
     if (resEl) {
+      const cb = formatCallbackUrl(st);
       resEl.textContent = st.connected
-        ? `Connected via OAuth (${st.scope || 'quote:read'}).`
-        : 'Not connected. Click "Connect Moomoo" to sign in via OAuth 2.1.';
+        ? `Connected via OAuth (${st.scope || 'quote:read'}). Callback: ${cb}`
+        : `Not connected. Click "Connect Moomoo" to sign in via OAuth 2.1. Callback: ${cb}`;
     }
   } catch (e) {
     updateMoomooBadge(false);
@@ -41,12 +51,55 @@ function initMoomooOAuthUi() {
   const resEl = document.getElementById('set-moomoo-oauth-result');
   if (!connectBtn) return;
 
-  connectBtn.addEventListener('click', () => {
-    window.open('/api/moomoo-oauth/login', 'moomoo-oauth', 'width=540,height=720');
+  let popupPollTimer = null;
+  const clearPopupPoll = () => {
+    if (popupPollTimer) {
+      clearInterval(popupPollTimer);
+      popupPollTimer = null;
+    }
+  };
+
+  connectBtn.addEventListener('click', async () => {
+    clearPopupPoll();
+    connectBtn.disabled = true;
+    if (resEl) resEl.textContent = 'Preparing Moomoo OAuth login...';
+    try {
+      const r = await fetch('/api/moomoo-oauth/login?mode=json', {
+        credentials: 'include',
+        headers: { Accept: 'application/json', 'X-Wickline': '1' },
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data?.url || !/^https:\/\//i.test(String(data.url))) {
+        throw new Error(data?.error || `Failed to start Moomoo OAuth (HTTP ${r.status})`);
+      }
+      const popup = window.open(data.url, 'moomoo-oauth', 'width=540,height=720');
+      if (!popup) {
+        if (resEl) resEl.textContent = 'Popup was blocked by your browser. Please allow popups for this site and try again.';
+        return;
+      }
+      if (resEl) {
+        const cb = data.redirectUri || `${window.location.origin}/api/moomoo/oauth/callback`;
+        resEl.textContent = `Complete Moomoo sign-in in the popup window. Callback: ${cb}`;
+      }
+      const startedAt = Date.now();
+      popupPollTimer = setInterval(() => {
+        if (popup.closed || Date.now() - startedAt > 10 * 60 * 1000) {
+          clearPopupPoll();
+          window.__wicklineMoomooResetStatus?.();
+          refreshMoomooOAuthUi();
+          window.__wicklineSearchRefresh?.();
+        }
+      }, 500);
+    } catch (e) {
+      if (resEl) resEl.textContent = 'Moomoo login failed: ' + (e?.message || String(e));
+    } finally {
+      connectBtn.disabled = false;
+    }
   });
 
   disconnectBtn?.addEventListener('click', async () => {
-    await fetch('/api/moomoo-oauth/logout', { method: 'POST' });
+    clearPopupPoll();
+    await fetch('/api/moomoo-oauth/logout', { method: 'POST', credentials: 'include', headers: { 'X-Wickline': '1' } });
     window.__wicklineMoomooResetStatus?.();
     refreshMoomooOAuthUi();
     window.__wicklineSearchRefresh?.();
@@ -55,7 +108,7 @@ function initMoomooOAuthUi() {
   testBtn?.addEventListener('click', async () => {
     if (resEl) resEl.textContent = 'Testing Moomoo OAuth WebSocket...';
     try {
-      const r = await fetch('/api/moomoo-oauth/test');
+      const r = await fetch('/api/moomoo-oauth/test', { credentials: 'include', headers: { 'X-Wickline': '1' } });
       const d = await r.json();
       if (resEl) resEl.textContent = d.ok ? 'Connected and authenticated via Moomoo OAuth.' : `Error: ${d.error || 'Failed'}`;
     } catch (e) {
@@ -64,10 +117,15 @@ function initMoomooOAuthUi() {
   });
 
   window.addEventListener('message', (ev) => {
+    if (ev.origin !== window.location.origin) return;
     if (ev.data?.type === 'moomoo-oauth-done') {
+      clearPopupPoll();
       window.__wicklineMoomooResetStatus?.();
       refreshMoomooOAuthUi();
       window.__wicklineSearchRefresh?.();
+    } else if (ev.data?.type === 'moomoo-oauth-error') {
+      clearPopupPoll();
+      if (resEl) resEl.textContent = 'Moomoo OAuth error: ' + String(ev.data.error || 'Authorization failed');
     }
   });
 
@@ -186,6 +244,7 @@ if (document.readyState === 'loading') {
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     cleanDisplayText();
     window.addEventListener('message', (ev) => {
+      if (ev.origin !== window.location.origin) return;
       if (ev.data?.type === 'moomoo-oauth-done') {
         checkMoomooStatus(true).then(() => window.__wicklineSearchRefresh?.());
       }

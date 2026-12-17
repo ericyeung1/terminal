@@ -45,7 +45,9 @@ import { barStartUtc, barEndUtc, sliceForClock, findCrosshairIndex } from './mul
 
 const DAY = 86400;
 const FLUSH_MS = 100;        // live redraws at most ~10 times per second per chart
-const SCRIPT_MIN_MS = 250;   // user scripts re-run at most ~4 times per second per chart
+const SCRIPT_MIN_MS = 250;   // user scripts re-run at most ~4 times per second on edits/replay
+const SCRIPT_LIVE_MS = 1000; // intra-bar live tick throttle for script indicators
+const STRATEGY_LIVE_MS = 2000; // intra-bar live tick throttle for full strategy backtests
 const COMPARE_COLORS = ['#FF9800', '#E040FB', '#00BCD4', '#FFEB3B', '#4CAF50', '#F06292'];
 
 export const CHART_TYPES = ['candles', 'hollow', 'heikin', 'bars', 'line', 'linemarkers', 'stepline', 'area', 'baseline', 'columns']
@@ -438,14 +440,21 @@ class SessionShading {
     if (i1 < i0) return;
 
     const palette = sessionBandColors(currentTheme === 'light' ? 'light' : 'dark');
-    const { runs, dividers, overnightGaps } = computeSessionRuns(bars, i0, i1, v.meta?.tzOffset || 0);
+    const tzOffset = v.meta?.tzOffset || 0;
+    const cacheKey = `${bars.length}|${i0}|${i1}|${bars[i0]?.time}|${bars[i1]?.time}|${tzOffset}`;
+    if (!this._cache || this._cacheKey !== cacheKey || this._cacheBars !== bars) {
+      const res = computeSessionRuns(bars, i0, i1, tzOffset);
+      this._cache = { ...res, gapSet: new Set(res.overnightGaps) };
+      this._cacheKey = cacheKey;
+      this._cacheBars = bars;
+    }
+    const { runs, dividers, overnightGaps, gapSet } = this._cache;
     const liveSess = currentUsMarketSession();
     const showTrailingOvernight = !v.replay && i1 === bars.length - 1 && liveSess === 'overnight';
     if (!runs.length && !dividers.length && !overnightGaps.length && !showTrailingOvernight) return;
 
     const barSpacing = ts.options().barSpacing || 8;
     const half = barSpacing / 2;
-    const gapSet = new Set(overnightGaps);
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const h = mediaSize.height;
@@ -784,6 +793,7 @@ export class ChartView {
 
   /** Hit a visible alert line/title/price label, without stealing drawing or trading gestures. */
   alertLineHit(e) {
+    if (!this.alertLines?.length) return null;
     const d = this.drawings;
     if (!this.hooks.onEditAlertLine || this.destroyed || this.rebuilding || this.replayPick || this.drag
       || !this.main || !this.bars.length || d.key !== this.state.symbol || d.tool !== 'cursor'
@@ -995,18 +1005,21 @@ export class ChartView {
         if (real || !param.point) this.hooks.onReplayAction?.(this, 'pickMove', param);
       }
       else if (real && !this.drag) {
-        const evHit = param.point ? this.eventMarkers?.hitTest(param.point.x, param.point.y) : null;
+        const evHit = (param.point && this.chartEvents?.length) ? this.eventMarkers?.hitTest(param.point.x, param.point.y) : null;
         if (evHit) {
-          this.chartEl.style.cursor = 'pointer';
+          if (this._lastCursor !== 'pointer') { this._lastCursor = 'pointer'; this.chartEl.style.cursor = 'pointer'; }
           this.showEventTip(evHit);
         } else {
-          this.hideEventTip();
-          this.chartEl.style.cursor = param.point && this.paperHit(param.point.y) ? 'ns-resize'
+          if (this._evTipOpen) this.hideEventTip();
+          const nextCursor = param.point && this.paperHit(param.point.y) ? 'ns-resize'
             : !param.sourceEvent.buttons && this.alertLineHit(param.sourceEvent) ? 'pointer' : '';
+          if (this._lastCursor !== nextCursor) { this._lastCursor = nextCursor; this.chartEl.style.cursor = nextCursor; }
         }
       }
-      this.updateLegend(param);
-      this.positionPaneLegends();
+      this.scheduleLegendUpdate(param);
+      if (param.sourceEvent?.buttons && this._hasPaneLegends && !this._paneLegendRaf) {
+        this._paneLegendRaf = requestAnimationFrame(() => { this._paneLegendRaf = 0; this.positionPaneLegends(); });
+      }
       if (real || !param.point) this.hooks.onCrosshair?.(this, param);
     });
 
@@ -1519,11 +1532,15 @@ export class ChartView {
   }
 
   /** Runs a script indicator in the worker; repeated calls while it runs are coalesced. */
-  runScript(entry, now = false) {
+  runScript(entry, now = false, liveTick = false) {
     if (!this.bars.length || this.destroyed) return;
     if (entry.halted && !now) return; // it timed out; wait for an edit instead of retrying on every tick
     if (entry.running) { entry.again = true; return; }
-    const wait = now ? 0 : Math.max(0, SCRIPT_MIN_MS - (performance.now() - entry.lastRun));
+    const isInactive = VIEWS.size > 1 && !this.el.classList.contains('active');
+    const minMs = liveTick
+      ? (entry.def?.strategy ? (isInactive ? 4000 : STRATEGY_LIVE_MS) : (isInactive ? 2000 : SCRIPT_LIVE_MS))
+      : SCRIPT_MIN_MS;
+    const wait = now ? 0 : Math.max(0, minMs - (performance.now() - entry.lastRun));
     if (wait > 0) {
       if (!entry.timer) entry.timer = setTimeout(() => { entry.timer = null; this.runScript(entry, true); }, wait);
       return;
@@ -1596,11 +1613,36 @@ export class ChartView {
       entry.def = def;
       entry.series.forEach((s, k) => { s.plot = def.plots[k]; });
     }
+    const prevOut = entry.out;
+    const canDiff = !structural && prevOut && entry._prevTimesLen === times.length
+      && times.length > 0 && entry._prevLastTime === times[times.length - 1]
+      && entry._prevFirstTime === times[0];
     entry.out = Object.fromEntries(res.plots.map((p) => [p.key, p.values]));
     entry.outLen = times.length;
+    entry._prevTimesLen = times.length;
+    entry._prevFirstTime = times.length ? times[0] : null;
+    entry._prevLastTime = times.length ? times[times.length - 1] : null;
     for (const { plot, api } of entry.series) {
       if (!structural && !entry.inst.colors?.[plot.key]) api.applyOptions({ color: plot.color });
-      api.setData(times.map((t, i) => this.seriesPoint(entry, plot, i, t)));
+      let incremental = false;
+      if (canDiff) {
+        const a = prevOut[plot.key], b = entry.out[plot.key];
+        if (a && b && a.length === b.length && times.length >= 2) {
+          incremental = true;
+          const tail = times.length - 2;
+          for (let i = 0; i < tail; i++) {
+            if (!Object.is(a[i], b[i])) { incremental = false; break; }
+          }
+        }
+      }
+      if (incremental) {
+        const start = Math.max(0, times.length - 2);
+        for (let i = start; i < times.length; i++) {
+          api.update(this.seriesPoint(entry, plot, i, times[i]), i < times.length - 1);
+        }
+      } else {
+        api.setData(times.map((t, i) => this.seriesPoint(entry, plot, i, t)));
+      }
     }
     // Markers go on the price series for overlays, else on the script's own first plot.
     const target = def.overlay ? this.main : entry.series[0]?.api;
@@ -1617,15 +1659,29 @@ export class ChartView {
       entry.markerData = [];
     }
     syncMarkers(entry);
-    if (res.strategy) this.applyStrategy(entry, res.strategy, times);
+    let strategyChanged = false;
+    if (res.strategy) {
+      const s = res.strategy.summary || {};
+      const lastTr = res.strategy.trades?.[res.strategy.trades.length - 1];
+      const stratSig = `${res.strategy.trades?.length || 0}|${res.strategy.markers?.length || 0}|${s.trades}|${s.netProfit}|${s.netProfitPct}|${s.openProfit ?? ''}|${lastTr?.entryIndex ?? ''}|${lastTr?.exitIndex ?? ''}|${lastTr?.pnl ?? ''}|${!!entry.offChart}|${times.length}`;
+      if (structural || entry.justAdded || forceLegend || stratSig !== entry._stratSig) {
+        entry._stratSig = stratSig;
+        strategyChanged = true;
+        this.applyStrategy(entry, res.strategy, times);
+      } else {
+        entry.report = res.strategy;
+        entry.times = times;
+      }
+    }
     // A strategy just added becomes the one on the chart (once its first run shows it's a strategy).
     if (entry.justAdded && res.strategy) this.state.activeStrategy = entry.inst.id;
     entry.justAdded = false;
-    if (res.strategy && this.applyStrategyFocus()) forceLegend = true;
+    if (res.strategy && this.applyStrategyFocus()) { forceLegend = true; strategyChanged = true; }
+    this._legendVer = (this._legendVer || 0) + 1;
     if (structural || forceLegend) this.buildLegend();
-    else this.updateLegend(this.lastCrosshair);
+    else this.updateLegend(this.lastCrosshair, true);
     if (changedParams) this.hooks.onChange?.(this);
-    if (res.strategy) this.hooks.onStrategy?.(this, entry);
+    if (res.strategy && strategyChanged) this.hooks.onStrategy?.(this, entry);
   }
 
   /** Trade markers and entry→exit lines on the price series for a backtest result. */
@@ -2154,8 +2210,11 @@ export class ChartView {
       axisLabelTextColor: plan.extLine.axisLabelTextColor,
       title: t(`chart.ext.${plan.extLine.key}Short`),
     };
-    if (this.extLine && opts) this.extLine.applyOptions(opts);
-    else {
+    const extSig = opts ? `${opts.price}|${opts.color}|${opts.title}` : '';
+    if (this.extLine && opts) {
+      if (this._lastExtSig !== extSig) { this._lastExtSig = extSig; this.extLine.applyOptions(opts); }
+    } else {
+      this._lastExtSig = extSig;
       if (this.extLine) { try { this.main.removePriceLine(this.extLine); } catch { /* gone */ } this.extLine = null; }
       if (opts) this.extLine = this.main.createPriceLine(opts);
     }
@@ -2169,8 +2228,11 @@ export class ChartView {
       axisLabelTextColor: plan.rthCloseLine.axisLabelTextColor,
       title: plan.rthCloseLine.title,
     };
-    if (this.rthCloseLine && closeOpts) this.rthCloseLine.applyOptions(closeOpts);
-    else {
+    const rthSig = closeOpts ? `${closeOpts.price}|${closeOpts.color}|${closeOpts.title}` : '';
+    if (this.rthCloseLine && closeOpts) {
+      if (this._lastRthSig !== rthSig) { this._lastRthSig = rthSig; this.rthCloseLine.applyOptions(closeOpts); }
+    } else {
+      this._lastRthSig = rthSig;
       if (this.rthCloseLine) { try { this.main.removePriceLine(this.rthCloseLine); } catch { /* gone */ } this.rthCloseLine = null; }
       if (closeOpts) this.rthCloseLine = this.main.createPriceLine(closeOpts);
     }
@@ -2237,6 +2299,8 @@ export class ChartView {
     for (const e of this.compareEntries.values()) e.feed?.close();
     for (const e of this.live.values()) clearTimeout(e.timer);
     clearTimeout(this.flushTimer);
+    if (this._legendRaf) { cancelAnimationFrame(this._legendRaf); this._legendRaf = 0; }
+    if (this._paneLegendRaf) { cancelAnimationFrame(this._paneLegendRaf); this._paneLegendRaf = 0; }
     this.resizeObserver.disconnect();
     if (settings.view === this) closeSettings();
     if (drawTpl.view === this) { closeDrawTemplates(); drawTpl.view = null; }
@@ -2726,15 +2790,19 @@ export class ChartView {
     const tip = this.q('.ev-tip');
     if (!tip || !hit?.event) return;
     const ev = hit.event;
-    const rows = (ev.items || [ev]).map((item) => {
-      const dt = Number.isFinite(item.time) ? new Date(item.time * 1000).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
-      return `<div class="ev-tip-row">
-        <div class="ev-tip-head"><b>${esc(item.title)}</b><span class="muted">${esc(dt)}</span></div>
-        <div class="ev-tip-det">${esc(item.detail)}</div>
-      </div>`;
-    }).join('');
-    tip.innerHTML = rows;
+    if (!this._evTipOpen || this._evTipEvent !== ev) {
+      this._evTipEvent = ev;
+      const rows = (ev.items || [ev]).map((item) => {
+        const dt = Number.isFinite(item.time) ? new Date(item.time * 1000).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+        return `<div class="ev-tip-row">
+          <div class="ev-tip-head"><b>${esc(item.title)}</b><span class="muted">${esc(dt)}</span></div>
+          <div class="ev-tip-det">${esc(item.detail)}</div>
+        </div>`;
+      }).join('');
+      tip.innerHTML = rows;
+    }
     tip.hidden = false;
+    this._evTipOpen = true;
     const maxW = this.chartEl.clientWidth || 400;
     const left = Math.max(8, Math.min(maxW - 248, Math.round(hit.x - 110)));
     const top = Math.max(8, Math.round(hit.y - 76));
@@ -2743,6 +2811,8 @@ export class ChartView {
   }
 
   hideEventTip() {
+    this._evTipOpen = false;
+    this._evTipEvent = null;
     const tip = this.q('.ev-tip');
     if (tip && !tip.hidden) tip.hidden = true;
   }
@@ -2887,12 +2957,12 @@ export class ChartView {
       const nowMs = performance.now();
       const barAdded = n !== prevLen;
       const isInactivePane = VIEWS.size > 1 && !this.el.classList.contains('active');
-      const indEvery = isInactivePane ? 1500 : (VIEWS.size > 2 ? 800 : 300);
+      const indEvery = isInactivePane ? 2000 : (VIEWS.size > 2 ? 1000 : 500);
       const runInds = barAdded || (nowMs - (this._lastIndCalc || 0) >= indEvery);
       if (runInds) {
         this._lastIndCalc = nowMs;
         for (const entry of this.live.values()) {
-          if (entry.script) { this.runScript(entry); continue; }
+          if (entry.script) { this.runScript(entry, barAdded, !barAdded); continue; }
           entry.out = entry.def.calc(this.bars, entry.inst.params, { tfSec: this.tf.sec });
           entry.outLen = n;
           for (const { plot, api } of entry.series) {
@@ -2906,8 +2976,11 @@ export class ChartView {
       console.warn('Live update fell back to a full redraw:', e);
       this.renderAll(false);
     }
-    if (this.drawings.items?.length) this.drawings.setBars(this.bars);
-    if (!document.hidden) this.updateLegend(this.lastCrosshair);
+    if (this.drawings.items?.length && (barAdded || this.drawings.items.some((d) => d.type === 'avwap'))) {
+      this.drawings.setBars(this.bars);
+    }
+    this._legendVer = (this._legendVer || 0) + 1;
+    if (!document.hidden) this.updateLegend(this.lastCrosshair, true);
     this.updateQuickTrade();
     this.applyExtLine();
     if (this.externalMarkersBySource?.size) this.applyExternalMarkers();
@@ -3684,9 +3757,11 @@ export class ChartView {
         <span class="lg-actions"><button data-act="rm-cmp" title="${t('common.remove')}" aria-label="${t('common.remove')}">${ICON_X}</button></span>`;
       overlayBox.append(row);
       e.row = row;
+      e.valsEl = row.querySelector('.lg-vals');
     }
+    let hasPaneLegends = false;
     for (const entry of this.live.values()) {
-      if (entry.offChart) { entry.row = null; entry.paneLegend = null; continue; } // a strategy not on the chart (activeStrategy)
+      if (entry.offChart) { entry.row = null; entry.valsEl = null; entry.paneLegend = null; continue; } // a strategy not on the chart (activeStrategy)
       const row = document.createElement('div');
       const hidden = isHidden(entry.inst);
       const label = this.entryLabel(entry);
@@ -3701,6 +3776,7 @@ export class ChartView {
           <button data-act="remove" title="${t('common.remove')}" aria-label="${t('common.remove')}">${ICON_X}</button>
         </span>`;
       entry.row = row;
+      entry.valsEl = row.querySelector('.lg-vals');
       entry.paneLegend = null;
       if (!entry.def || entry.def.overlay || !entry.series.length) {
         overlayBox.append(row);
@@ -3710,8 +3786,11 @@ export class ChartView {
         wrap.append(row);
         paneBox.append(wrap);
         entry.paneLegend = wrap;
+        entry._lastPaneTop = null;
+        hasPaneLegends = true;
       }
     }
+    this._hasPaneLegends = hasPaneLegends;
     this.updateIndicatorLegend();
     // One eye for all of them (issue #19), once there are two or more: hides all while any is shown.
     const all = this.q('.lg-all');
@@ -3722,39 +3801,65 @@ export class ChartView {
     all.title = t(anyShown ? 'chart.indHideAll' : 'chart.indShowAll');
     all.setAttribute('aria-label', all.title);
     all.setAttribute('aria-pressed', String(anyShown));
-    this.updateLegend(this.lastCrosshair);
-    requestAnimationFrame(() => this.positionPaneLegends());
+    this._legendVer = (this._legendVer || 0) + 1;
+    this.updateLegend(this.lastCrosshair, true);
+    if (hasPaneLegends) requestAnimationFrame(() => this.positionPaneLegends());
   }
 
   positionPaneLegends() {
-    if (this.destroyed) return;
+    if (this.destroyed || !this._hasPaneLegends) return;
     const top0 = this.chartEl.getBoundingClientRect().top;
     for (const entry of this.live.values()) {
       if (!entry.paneLegend) continue;
       let paneEl = null;
       try { paneEl = entry.series[0].api.getPane().getHTMLElement(); } catch { /* being removed */ }
-      if (paneEl) entry.paneLegend.style.top = `${paneEl.getBoundingClientRect().top - top0 + 4}px`;
+      if (paneEl) {
+        const top = Math.round(paneEl.getBoundingClientRect().top - top0 + 4);
+        if (entry._lastPaneTop !== top) {
+          entry._lastPaneTop = top;
+          entry.paneLegend.style.top = `${top}px`;
+        }
+      }
     }
   }
 
-  updateLegend(param) {
+  scheduleLegendUpdate(param) {
     this.lastCrosshair = param;
-    const ohlc = this.q('.lg-ohlc');
+    this._pendingLegendParam = param;
+    if (this._legendRaf) return;
+    this._legendRaf = requestAnimationFrame(() => {
+      this._legendRaf = 0;
+      if (this.destroyed) return;
+      this.updateLegend(this._pendingLegendParam, false);
+    });
+  }
+
+  updateLegend(param, force = true) {
+    this.lastCrosshair = param;
+    const ohlc = this._ohlcEl || (this._ohlcEl = this.q('.lg-ohlc'));
     const bars = this.bars;
-    if (!bars.length) { ohlc.innerHTML = ''; return; }
+    if (!bars.length) {
+      if (this._lastLegendKey !== '') { this._lastLegendKey = ''; ohlc.innerHTML = ''; }
+      return;
+    }
     let i = bars.length - 1;
     if (param?.time != null) {
       const k = this.indexOfTime(param.time);
       if (k >= 0) i = k;
     }
     const b = bars[i];
+    const key = `${i}|${bars.length}|${b.open}|${b.high}|${b.low}|${b.close}|${this.ext?.price ?? ''}|${this.ext?.label ?? ''}|${this._legendVer || 0}`;
+    if (!force && key === this._lastLegendKey && this._lastLegendBars === bars) return;
+    this._lastLegendKey = key;
+    this._lastLegendBars = bars;
+
     const prev = bars[i - 1];
     const cls = b.close >= b.open ? 'up' : 'down';
     const chg = prev ? b.close - prev.close : 0;
     const pct = prev ? (chg / prev.close) * 100 : 0;
     const sign = chg >= 0 ? '+' : '';
     const f = (v) => this.formatPrice(v);
-    ohlc.innerHTML = `<span>O<b class="${cls}">${f(b.open)}</b></span>
+    let ohlcHtml = `<span>O<b class="${cls}">${f(b.open)}</b></span>
       <span>H<b class="${cls}">${f(b.high)}</b></span>
       <span>L<b class="${cls}">${f(b.low)}</b></span>
       <span>C<b class="${cls}">${f(b.close)}</b></span>
@@ -3763,13 +3868,15 @@ export class ChartView {
       const ref = bars[bars.length - 1].close; // last regular-session close
       const d = ((this.ext.price - ref) / ref) * 100;
       const name = t(`chart.ext.${this.ext.label.toLowerCase()}`); // Pre-market, After hours, Overnight
-      ohlc.innerHTML += `<span class="lg-ext">${name}<b>${f(this.ext.price)}</b>
+      ohlcHtml += `<span class="lg-ext">${name}<b>${f(this.ext.price)}</b>
         <b class="${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '+' : ''}${fixed(d, 2)}%</b></span>`;
     }
+    ohlc.innerHTML = ohlcHtml;
 
     for (const entry of this.live.values()) {
       if (!entry.row || !entry.out || entry.error) continue;
-      if (isHidden(entry.inst)) { entry.row.querySelector('.lg-vals').innerHTML = ''; continue; }
+      const valsEl = entry.valsEl || entry.row.querySelector('.lg-vals');
+      if (isHidden(entry.inst)) { if (valsEl.innerHTML) valsEl.innerHTML = ''; continue; }
       const k = Math.min(i, (entry.outLen ?? bars.length) - 1);
       let html = entry.series.map(({ plot }) => {
         const v = entry.out[plot.key]?.[k];
@@ -3788,12 +3895,13 @@ export class ChartView {
         const span = rg ? ` · ${esc(t('st.range.span', { from: day(rg.start), to: day(rg.end) }))}` : '';
         html += `<span class="lg-strat">${t('chart.stratTrades', { n: s.trades })} · <b class="${pct >= 0 ? 'up' : 'down'}">${pct >= 0 ? '+' : ''}${fixed(pct, 2)}%</b>${span}</span>`;
       }
-      entry.row.querySelector('.lg-vals').innerHTML = html;
+      valsEl.innerHTML = html;
     }
     for (const e of this.compareEntries.values()) {
       if (!e.row || e.error) continue;
+      const valsEl = e.valsEl || e.row.querySelector('.lg-vals');
       const v = e.series.data?.()[i]?.value;
-      e.row.querySelector('.lg-vals').innerHTML = Number.isFinite(v) ? `<b style="color:${e.c.color}">${formatNumber(v, v < 10 ? 4 : 2)}</b>` : '';
+      valsEl.innerHTML = Number.isFinite(v) ? `<b style="color:${e.c.color}">${formatNumber(v, v < 10 ? 4 : 2)}</b>` : '';
     }
   }
 

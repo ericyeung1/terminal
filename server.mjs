@@ -720,6 +720,9 @@ async function routeRequest(req, res) {
   if (url.pathname.startsWith('/api/')) {
     const normalized = normalizeApiPath(url.pathname);
     if (normalized.versioned) url.pathname = normalized.pathname;
+    if (url.pathname === '/api/moomoo/oauth/callback/' || url.pathname === '/api/moomoo-oauth/callback/') {
+      url.pathname = url.pathname.slice(0, -1);
+    }
 
     const method = (req.method || 'GET').toUpperCase();
     const resolved = routeRegistry.resolve(url.pathname, method);

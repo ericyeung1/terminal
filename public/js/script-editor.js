@@ -103,11 +103,34 @@ exits:
 <p>Risk &amp; sizing: <code>position_sizing</code> (<code>fixed_dollar_risk</code>, <code>percent_equity_risk</code>, <code>fixed_dollar_notional</code>, <code>fixed_shares</code>, <code>volatility_atr</code>), <code>risk_per_trade max_position_pct_equity max_open_positions daily_loss_limit_pct stop_loss_pct take_profit_pct trailing_stop_pct scale_out_pct scale_out_at_r scale_out_after_days move_stop_to_breakeven_at_r intrabar_fill_order</code> (<code>stop_first</code> | <code>target_first</code>).</p>
 <p>Costs &amp; validation: <code>commission_per_share commission_bps slippage_bps borrow_fee_annual_pct</code>, plus <code>validation.walk_forward</code> (<code>train_window test_window step mode purge_bars embargo_bars</code>) and <code>validation.holdout.last_pct</code>. Equities annualize on 252 trading days; crypto on 365 days.</p>
 <h4>Schema V2 JSON (pandas-ta &amp; VectorBT Parity)</h4>
-<p>Set <code>"schema_version": "2.0"</code> (validated against <code>strategy.schema.json</code>). Lowercase <code>indicators[].kind</code> (<code>ema sma rsi macd bbands atr vwap</code>) auto-register deterministic aliases (<code>EMA_9</code>, <code>RSI_14</code>, <code>ATR_14</code>, <code>VWAP_D</code>, <code>MACD_12_26_9</code>, <code>BBL_20_2.0</code>).</p>
-<p>Vectorized rule trees support <code>and</code>, <code>or</code>, <code>not</code>, operators (<code>&gt; &lt; &gt;= &lt;= == cross_above cross_below between</code>), and bar <code>offset</code>. Execution &amp; risk match VectorBT: <code>freq</code>, <code>session</code> (<code>rth</code> | <code>extended</code> | <code>24x7</code>), <code>fill_timing</code> (<code>next_open</code> | <code>same_close</code>), <code>sl_stop</code>/<code>tp_stop</code>/<code>ts_stop</code> (decimal fractions, e.g. <code>0.02</code> = 2%), <code>fees_pct</code>/<code>slippage_pct</code>, plus optional <code>backtest_meta</code>.</p>
+<p>Set <code>"schema_version": "2.0"</code> (validated against <code>strategy.schema.json</code>). Lowercase <code>indicators[].kind</code> (<code>ema sma rsi macd bbands atr vwap adx stoch supertrend donchian obv cci mfi roc</code>) auto-register deterministic aliases (<code>EMA_9</code>, <code>RSI_14</code>, <code>ATR_14</code>, <code>VWAP_D</code>, <code>MACD_12_26_9</code>, <code>BBL_20_2.0</code>, <code>ADX_14</code>, <code>STOCHk_14_3_3</code>, <code>SUPERTd_10_3.0</code>, <code>DCU_20_20</code>, <code>OBV</code>, <code>CCI_14</code>, <code>MFI_14</code>, <code>ROC_10</code>).</p>
+<p>Rule trees support <code>and</code>, <code>or</code>, <code>not</code>, <code>at_least</code> (<code>{ count, of }</code>), comparisons (<code>&gt; &lt; &gt;= &lt;= == != cross_above cross_below between not_between</code>), shifted/scaled operands (<code>{ ref, offset, mult, add }</code>), and vectorized condition primitives: <code>rising</code>, <code>falling</code>, <code>consecutive</code>, <code>within_bars</code>, <code>breakout_high</code>, <code>breakout_low</code>, <code>volume_spike</code>, <code>volatility_contraction</code>, <code>pct_change</code>, <code>pct_diff</code>, <code>bullish_candle</code>, <code>bearish_candle</code>, <code>gap_up</code>, <code>gap_down</code>, <code>inside_bar</code>, <code>outside_bar</code>, <code>time_between</code>.</p>
+<p>Execution &amp; risk match VectorBT: <code>freq</code>, <code>session</code> (<code>rth</code> | <code>extended</code> | <code>24x7</code>), <code>fill_timing</code> (<code>next_open</code> | <code>same_close</code>), <code>sl_stop</code>/<code>tp_stop</code>/<code>ts_stop</code> (decimal fractions, e.g. <code>0.02</code> = 2%), <code>fees_pct</code>/<code>slippage_pct</code>, plus optional <code>backtest_meta</code>.</p>
+<p><button type="button" class="tb-btn" data-download-schema>Download strategy.schema.json validator</button> <span class="muted">Feed this file to an external AI or Colab <code>jsonschema</code> to generate valid strategies.</span></p>
 <h4>${t('ed.doc.helpers')}</h4>
 <p>${t('ed.doc.helpersText')}</p>
 <p class="ed-note">${t('ed.doc.sandbox')}</p>`;
+
+/** Downloads the canonical strategy.schema.json Draft-07 validator file for AI or Colab use. */
+export async function downloadStrategySchema(toast) {
+  try {
+    const res = await fetch('./strategy.schema.json', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    const blob = new Blob([text], { type: 'application/schema+json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'strategy.schema.json';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast?.('Downloaded strategy.schema.json validator');
+  } catch (err) {
+    toast?.(`Failed to download strategy.schema.json: ${err?.message || err}`);
+  }
+}
 
 export class ScriptEditor {
   constructor({ getView, toast }) {
@@ -140,6 +163,10 @@ export class ScriptEditor {
     $('#ed-add').addEventListener('click', () => this.addToChart());
     $('#ed-delete').addEventListener('click', () => this.remove());
     $('#ed-publish').addEventListener('click', () => this.publish());
+    $('#ed-schema')?.addEventListener('click', () => downloadStrategySchema(this.toast));
+    $('#ed-docs-panel')?.addEventListener('click', (e) => {
+      if (e.target.closest('[data-download-schema]')) downloadStrategySchema(this.toast);
+    });
     $('#ed-close').addEventListener('click', () => this.close());
     $('#ed-docs').addEventListener('click', () => {
       const p = $('#ed-docs-panel');

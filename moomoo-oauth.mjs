@@ -3,21 +3,65 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const MOOMOO_OAUTH_BASE = 'https://webapi.moomoo.com/oauth2';
+const DEFAULT_CALLBACK_PATH = '/api/moomoo/oauth/callback';
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+const MAX_PENDING_STATES = 200;
 
 function base64Url(buf) {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function normalizeHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function originCallbackUrl(rawOrigin, callbackPath = DEFAULT_CALLBACK_PATH) {
+  const s = String(rawOrigin || '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return null;
+    return `${u.origin}${callbackPath}`;
+  } catch {
+    return null;
+  }
 }
 
 export class MoomooOAuth {
   constructor({ dataDir, redirectUri, clientId } = {}) {
     this.dataDir = dataDir || process.env.WICKLINE_DATA_DIR || '/data';
     this.tokenFile = path.join(this.dataDir, 'moomoo-oauth.json');
-    this.redirectUri = redirectUri || process.env.MOOMOO_REDIRECT_URI || 'http://localhost:5173/api/moomoo/oauth/callback';
+    this.explicitRedirectUri = normalizeHttpUrl(redirectUri || process.env.MOOMOO_REDIRECT_URI || '');
     this.envClientId = (clientId || process.env.MOOMOO_CLIENT_ID || '').trim() || null;
     this.state = null;
     this.pending = new Map();
     this.refreshPromise = null;
+  }
+
+  get redirectUri() {
+    return this.resolveRedirectUri();
+  }
+
+  resolveRedirectUri(overrideRedirectUri = null) {
+    if (this.explicitRedirectUri) return this.explicitRedirectUri;
+    const explicitEnv = normalizeHttpUrl(process.env.MOOMOO_REDIRECT_URI || '');
+    if (explicitEnv) return explicitEnv;
+    const override = normalizeHttpUrl(overrideRedirectUri || '');
+    if (override) return override;
+    const envOrigin =
+      originCallbackUrl(process.env.APP_URL) ||
+      originCallbackUrl(process.env.PUBLIC_ORIGIN);
+    if (envOrigin) return envOrigin;
+    const port = Number(process.env.PORT) || 3000;
+    return `http://localhost:${port}${DEFAULT_CALLBACK_PATH}`;
   }
 
   async load() {
@@ -38,16 +82,22 @@ export class MoomooOAuth {
     return this.state;
   }
 
-  async ensureClientId() {
+  async ensureClientId(redirectUri = null) {
+    const effectiveRedirectUri = this.resolveRedirectUri(redirectUri);
     const st = await this.load();
     if (this.envClientId) return this.envClientId;
-    if (st.client_id && st.redirect_uri === this.redirectUri) return st.client_id;
+    const clientsMap =
+      st.clients_by_redirect_uri && typeof st.clients_by_redirect_uri === 'object'
+        ? st.clients_by_redirect_uri
+        : {};
+    if (clientsMap[effectiveRedirectUri]) return clientsMap[effectiveRedirectUri];
+    if (st.client_id && st.redirect_uri === effectiveRedirectUri) return st.client_id;
 
     const r = await fetch(`${MOOMOO_OAUTH_BASE}/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        redirect_uris: [this.redirectUri],
+        redirect_uris: [effectiveRedirectUri],
         token_endpoint_auth_method: 'none',
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],
@@ -59,12 +109,21 @@ export class MoomooOAuth {
     if (!r.ok || !data.client_id) {
       throw new Error(data.error_description || data.message || `Moomoo OAuth client registration failed (HTTP ${r.status})`);
     }
-    await this.save({ ...st, client_id: data.client_id, redirect_uri: this.redirectUri });
+    await this.save({
+      ...st,
+      client_id: data.client_id,
+      redirect_uri: effectiveRedirectUri,
+      clients_by_redirect_uri: {
+        ...clientsMap,
+        [effectiveRedirectUri]: data.client_id,
+      },
+    });
     return data.client_id;
   }
 
-  async createAuthorizeUrl() {
-    const clientId = await this.ensureClientId();
+  async createAuthorizeUrl({ redirectUri } = {}) {
+    const effectiveRedirectUri = this.resolveRedirectUri(redirectUri);
+    const clientId = await this.ensureClientId(effectiveRedirectUri);
     const state = base64Url(crypto.randomBytes(24));
     const codeVerifier = base64Url(crypto.randomBytes(48));
     const codeChallenge = base64Url(crypto.createHash('sha256').update(codeVerifier).digest());
@@ -73,13 +132,18 @@ export class MoomooOAuth {
     for (const [k, v] of this.pending) {
       if (now - v.createdAt > 10 * 60 * 1000) this.pending.delete(k);
     }
-    this.pending.set(state, { codeVerifier, clientId, createdAt: now });
+    while (this.pending.size >= MAX_PENDING_STATES) {
+      const oldestKey = this.pending.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.pending.delete(oldestKey);
+    }
+    this.pending.set(state, { codeVerifier, clientId, redirectUri: effectiveRedirectUri, createdAt: now });
 
     const params = new URLSearchParams({
       client_id: clientId,
       code_challenge: codeChallenge,
       code_challenge_method: 'S256',
-      redirect_uri: this.redirectUri,
+      redirect_uri: effectiveRedirectUri,
       response_type: 'code',
       state,
     });
@@ -92,11 +156,13 @@ export class MoomooOAuth {
     if (!entry) throw new Error('Invalid or expired OAuth state');
     this.pending.delete(state);
 
+    const effectiveRedirectUri = entry.redirectUri || this.resolveRedirectUri();
+
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
       client_id: entry.clientId,
-      redirect_uri: this.redirectUri,
+      redirect_uri: effectiveRedirectUri,
       code_verifier: entry.codeVerifier,
     });
 
@@ -116,7 +182,7 @@ export class MoomooOAuth {
     return this.save({
       ...st,
       client_id: entry.clientId,
-      redirect_uri: this.redirectUri,
+      redirect_uri: effectiveRedirectUri,
       access_token: data.access_token,
       refresh_token: data.refresh_token || st.refresh_token || null,
       scope: data.scope || '',
@@ -177,7 +243,7 @@ export class MoomooOAuth {
     return Boolean(st.access_token || st.refresh_token);
   }
 
-  async getStatus() {
+  async getStatus({ redirectUri } = {}) {
     const st = await this.load();
     const connected = Boolean(st.access_token || st.refresh_token);
     return {
@@ -185,12 +251,16 @@ export class MoomooOAuth {
       scope: st.scope || '',
       expiresAt: st.expires_at || null,
       hasRefreshToken: Boolean(st.refresh_token),
-      redirectUri: this.redirectUri,
+      redirectUri: this.resolveRedirectUri(redirectUri),
     };
   }
 
   async logout() {
     const st = await this.load();
-    await this.save({ client_id: st.client_id || null, redirect_uri: this.redirectUri });
+    await this.save({
+      client_id: st.client_id || null,
+      redirect_uri: st.redirect_uri || this.resolveRedirectUri(),
+      ...(st.clients_by_redirect_uri ? { clients_by_redirect_uri: st.clients_by_redirect_uri } : {}),
+    });
   }
 }

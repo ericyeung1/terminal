@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://wickline.local/schemas/strategy.v2.schema.json",
   "title": "Wickline Strategy Schema V2 (pandas-ta + VectorBT Parity)",
-  "description": "Shared JSON Schema contract for Wickline Terminal and Google Colab (pandas-ta + VectorBT). Unit conventions: sl_stop, tp_stop, ts_stop are VectorBT decimal fractions (e.g. 0.02 = 2%); fees_pct and slippage_pct are percentage points per fill (e.g. 0.05 = 0.05%, passed to VectorBT as fees_pct / 100).",
+  "description": "Shared JSON Schema Draft-07 validator for Wickline Terminal, Google Colab (pandas-ta + VectorBT), and external AI strategy generators. Output ONLY a JSON object matching this schema. Unit conventions: sl_stop, tp_stop, ts_stop are VectorBT decimal fractions (e.g. 0.02 = 2%); fees_pct and slippage_pct are percentage points per fill (e.g. 0.05 = 0.05%, passed to VectorBT as fees_pct / 100). Indicators register deterministic pandas-ta column names automatically.",
   "type": "object",
   "required": ["schema_version", "name"],
   "additionalProperties": false,
@@ -67,7 +67,7 @@
       ]
     },
     "indicators": {
-      "description": "Technical indicators following pandas-ta conventions. Output series are auto-registered under deterministic pandas-ta column names (e.g. EMA_9, SMA_20, RSI_14, ATR_14, VWAP_D, MACD_12_26_9 / MACDh_12_26_9 / MACDs_12_26_9, BBL_20_2.0 / BBM_20_2.0 / BBU_20_2.0) and any explicit alias.",
+      "description": "Technical indicators following pandas-ta conventions. Deterministic output series names are auto-registered: EMA_{length}, SMA_{length}, RSI_{length}, ATR_{length}, VWAP_D (or VWAP_{anchor}), MACD_{fast}_{slow}_{signal} / MACDh_{fast}_{slow}_{signal} / MACDs_{fast}_{slow}_{signal}, BBL_{length}_{std} / BBM_{length}_{std} / BBU_{length}_{std}, ADX_{length} / DMP_{length} / DMN_{length}, STOCHk_{k}_{d}_{smooth_k} / STOCHd_{k}_{d}_{smooth_k}, SUPERT_{length}_{multiplier} / SUPERTd_{length}_{multiplier}, DCL_{lower}_{upper} / DCM_{lower}_{upper} / DCU_{lower}_{upper}, OBV, CCI_{length}, MFI_{length}, ROC_{length}, plus any explicit alias.",
       "oneOf": [
         {
           "type": "array",
@@ -210,6 +210,16 @@
         { "type": "string", "pattern": "^\\$?[A-Za-z_][A-Za-z0-9_]*$" }
       ]
     },
+    "PosIntOrRef": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "pattern": "^\\$?[A-Za-z_][A-Za-z0-9_]*$" }
+      ]
+    },
+    "CmpSubOp": {
+      "type": "string",
+      "enum": [">", ">=", "<", "<="]
+    },
     "InputParam": {
       "type": "object",
       "properties": {
@@ -231,13 +241,16 @@
       "properties": {
         "kind": {
           "type": "string",
-          "enum": ["ema", "sma", "rsi", "macd", "bbands", "atr", "vwap"],
+          "enum": [
+            "ema", "sma", "rsi", "macd", "bbands", "atr", "vwap",
+            "adx", "stoch", "supertrend", "donchian", "obv", "cci", "mfi", "roc"
+          ],
           "description": "Lowercase pandas-ta indicator name."
         },
         "alias": {
           "type": "string",
           "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
-          "description": "Optional explicit alias for single-output indicators (or prefix for multi-output). Canonical pandas-ta names (e.g. EMA_9, RSI_14, ATR_14, VWAP_D, MACD_12_26_9, BBL_20_2.0) are always registered."
+          "description": "Optional explicit alias for single-output indicators (or object/prefix for multi-output). Canonical pandas-ta names (e.g. EMA_9, RSI_14, ATR_14, VWAP_D, MACD_12_26_9, BBL_20_2.0, ADX_14, STOCHk_14_3_3, SUPERTd_10_3.0, DCU_20_20, OBV, CCI_14, MFI_14, ROC_10) are always registered."
         },
         "source": {
           "$ref": "#/definitions/SourceKey",
@@ -245,7 +258,7 @@
         },
         "length": {
           "$ref": "#/definitions/NumOrRef",
-          "description": "Lookback period for ema, sma, rsi, bbands, atr."
+          "description": "Lookback period for ema, sma, rsi, bbands, atr, adx, supertrend, donchian, cci, mfi, roc."
         },
         "fast": {
           "$ref": "#/definitions/NumOrRef",
@@ -269,6 +282,30 @@
           "default": 0,
           "description": "Delta degrees of freedom for bbands stdev (default 0, matching pandas-ta bbands)."
         },
+        "k": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Lookback period for stoch %K (default 14)."
+        },
+        "d": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Smoothing period for stoch %D (default 3)."
+        },
+        "smooth_k": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Smoothing period for stoch %K (default 3)."
+        },
+        "multiplier": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "ATR multiplier for supertrend (default 3.0)."
+        },
+        "lower_length": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Lower channel period for donchian (default 20)."
+        },
+        "upper_length": {
+          "$ref": "#/definitions/NumOrRef",
+          "description": "Upper channel period for donchian (default 20)."
+        },
         "anchor": {
           "type": "string",
           "enum": ["D", "session", "utc_day", "et_day", "rth"],
@@ -277,7 +314,7 @@
         },
         "output": {
           "type": "string",
-          "description": "Optional sub-output selector for multi-output indicators when binding a single alias (e.g. macd, signal, hist, lower, mid, upper)."
+          "description": "Optional sub-output selector for multi-output indicators when binding a single alias (e.g. macd, signal, hist, lower, mid, upper, adx, dmp, dmn, k, d, value, direction)."
         }
       }
     },
@@ -395,7 +432,7 @@
       }
     },
     "Operand": {
-      "description": "Scalar number, series/indicator reference name (e.g. close, EMA_9, RSI_14, $param), or shifted reference object with non-negative bar offset.",
+      "description": "Scalar number, series/indicator reference name (e.g. close, EMA_9, RSI_14, $param), or shifted/scaled reference object { ref, offset?, mult?, add? } evaluating ref.shift(offset) * mult + add.",
       "oneOf": [
         { "type": "number" },
         { "type": "string", "minLength": 1 },
@@ -405,7 +442,9 @@
           "additionalProperties": false,
           "properties": {
             "ref": { "type": "string", "minLength": 1 },
-            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+            "offset": { "type": "integer", "minimum": 0, "default": 0 },
+            "mult": { "type": "number", "description": "Optional scalar multiplier applied to the referenced series (e.g. 1.5 for 1.5x ATR)." },
+            "add": { "type": "number", "description": "Optional scalar offset added after scaling." }
           }
         },
         {
@@ -420,12 +459,13 @@
     },
     "CompareLeaf": {
       "type": "object",
+      "description": "Standard vectorized comparison or crossover between operands.",
       "required": ["op", "left"],
       "additionalProperties": false,
       "properties": {
         "op": {
           "type": "string",
-          "enum": [">", "<", ">=", "<=", "==", "cross_above", "cross_below", "between"]
+          "enum": [">", "<", ">=", "<=", "==", "!=", "cross_above", "cross_below", "between", "not_between"]
         },
         "left": { "$ref": "#/definitions/Operand" },
         "right": {
@@ -461,8 +501,143 @@
         }
       }
     },
+    "RisingFallingLeaf": {
+      "type": "object",
+      "description": "True when left series strictly increases (rising) or strictly decreases (falling) for `bars` consecutive bars.",
+      "required": ["op", "left"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["rising", "falling"] },
+        "left": { "$ref": "#/definitions/Operand" },
+        "bars": { "$ref": "#/definitions/PosIntOrRef", "default": 1 },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "TemporalConditionLeaf": {
+      "type": "object",
+      "description": "Temporal condition combinator: `consecutive` requires `condition` true for `bars` bars in a row; `within_bars` is true if `condition` fired at least once in the last `bars` bars (inclusive of current bar).",
+      "required": ["op", "condition"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["consecutive", "within_bars"] },
+        "condition": { "$ref": "#/definitions/RuleNode" },
+        "bars": { "$ref": "#/definitions/PosIntOrRef", "default": 2 },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "BreakoutLeaf": {
+      "type": "object",
+      "description": "Zero-lookahead Donchian breakout: `breakout_high` checks source[i] > highest(high, length)[i-1]; `breakout_low` checks source[i] < lowest(low, length)[i-1].",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["breakout_high", "breakout_low"] },
+        "length": { "$ref": "#/definitions/PosIntOrRef", "default": 20 },
+        "source": { "$ref": "#/definitions/SourceKey", "default": "close" },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "VolumeSpikeLeaf": {
+      "type": "object",
+      "description": "Relative volume surge: true when volume > SMA(volume, length) * mult.",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "volume_spike" },
+        "length": { "$ref": "#/definitions/PosIntOrRef", "default": 20 },
+        "mult": { "$ref": "#/definitions/NumOrRef", "default": 1.5 },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "VolatilityContractionLeaf": {
+      "type": "object",
+      "description": "Volatility squeeze / contraction: true when ATR(short_length) / ATR(long_length) <= max_ratio.",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "volatility_contraction" },
+        "short_length": { "$ref": "#/definitions/PosIntOrRef", "default": 5 },
+        "long_length": { "$ref": "#/definitions/PosIntOrRef", "default": 20 },
+        "max_ratio": { "$ref": "#/definitions/NumOrRef", "default": 0.75 },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "PctChangeLeaf": {
+      "type": "object",
+      "description": "N-bar percentage return test: ((left[i] - left[i-bars]) / left[i-bars]) * 100 <cmp> right (e.g. bars=5, cmp=\">=\", right=3.0 means >= +3% over 5 bars).",
+      "required": ["op", "right"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "pct_change" },
+        "left": { "$ref": "#/definitions/Operand", "default": "close" },
+        "bars": { "$ref": "#/definitions/PosIntOrRef", "default": 1 },
+        "cmp": { "$ref": "#/definitions/CmpSubOp", "default": ">=" },
+        "right": { "$ref": "#/definitions/NumOrRef" },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "PctDiffLeaf": {
+      "type": "object",
+      "description": "Percentage distance between two series: ((left - right) / right) * 100 (or abs value when abs=true) <cmp> value (e.g. close within 1% of VWAP_D: left=\"close\", right=\"VWAP_D\", abs=true, cmp=\"<=\", value=1.0).",
+      "required": ["op", "left", "right", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "pct_diff" },
+        "left": { "$ref": "#/definitions/Operand" },
+        "right": { "$ref": "#/definitions/Operand" },
+        "cmp": { "$ref": "#/definitions/CmpSubOp", "default": "<=" },
+        "value": { "$ref": "#/definitions/NumOrRef" },
+        "abs": { "type": "boolean", "default": false },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "CandlePatternLeaf": {
+      "type": "object",
+      "description": "Candle polarity filter: `bullish_candle` (close > open) or `bearish_candle` (close < open), optionally requiring body/(high-low) >= min_body_pct (0..1).",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["bullish_candle", "bearish_candle"] },
+        "min_body_pct": { "$ref": "#/definitions/NumOrRef", "default": 0 },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "GapLeaf": {
+      "type": "object",
+      "description": "Opening gap relative to previous bar close: `gap_up` checks open > prev_close * (1 + min_pct/100); `gap_down` checks open < prev_close * (1 - min_pct/100).",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["gap_up", "gap_down"] },
+        "min_pct": { "$ref": "#/definitions/NumOrRef", "default": 0 },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "BarRangeLeaf": {
+      "type": "object",
+      "description": "Bar range pattern: `inside_bar` (high <= prev_high and low >= prev_low) or `outside_bar` (engulfing high/low range).",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "type": "string", "enum": ["inside_bar", "outside_bar"] },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
+    "TimeWindowLeaf": {
+      "type": "object",
+      "description": "Intraday time-of-day filter (inclusive, supports overnight wrap when start > end). Default timezone is America/New_York.",
+      "required": ["op", "start", "end"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "time_between" },
+        "start": { "type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+        "end": { "type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+        "timezone": { "type": "string", "enum": ["America/New_York", "UTC"], "default": "America/New_York" },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 }
+      }
+    },
     "RuleNode": {
-      "description": "Vectorized boolean rule tree node: logical combinator (and, or, not) or comparison leaf.",
+      "description": "Vectorized boolean rule tree node: logical combinator (and, or, not, at_least), comparison leaf, or common condition primitive.",
       "oneOf": [
         { "type": "boolean" },
         {
@@ -500,7 +675,40 @@
             "offset": { "type": "integer", "minimum": 0, "default": 0 }
           }
         },
-        { "$ref": "#/definitions/CompareLeaf" }
+        {
+          "type": "object",
+          "description": "Quorum combinator: true when at least `count` conditions in `of` evaluate to true on the bar.",
+          "required": ["at_least"],
+          "additionalProperties": false,
+          "properties": {
+            "at_least": {
+              "type": "object",
+              "required": ["count", "of"],
+              "additionalProperties": false,
+              "properties": {
+                "count": { "type": "integer", "minimum": 1 },
+                "of": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "$ref": "#/definitions/RuleNode" }
+                }
+              }
+            },
+            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        },
+        { "$ref": "#/definitions/CompareLeaf" },
+        { "$ref": "#/definitions/RisingFallingLeaf" },
+        { "$ref": "#/definitions/TemporalConditionLeaf" },
+        { "$ref": "#/definitions/BreakoutLeaf" },
+        { "$ref": "#/definitions/VolumeSpikeLeaf" },
+        { "$ref": "#/definitions/VolatilityContractionLeaf" },
+        { "$ref": "#/definitions/PctChangeLeaf" },
+        { "$ref": "#/definitions/PctDiffLeaf" },
+        { "$ref": "#/definitions/CandlePatternLeaf" },
+        { "$ref": "#/definitions/GapLeaf" },
+        { "$ref": "#/definitions/BarRangeLeaf" },
+        { "$ref": "#/definitions/TimeWindowLeaf" }
       ]
     },
     "EntryRule": {
@@ -589,5 +797,74 @@
         "notes": { "type": "string", "maxLength": 300 }
       }
     }
-  }
+  },
+  "examples": [
+    {
+      "schema_version": "2.0",
+      "name": "VWAP Momentum Breakout (Schema V2)",
+      "description": "Intraday RTH momentum breakout using EMA trend, Donchian breakout, volume spike, and rising RSI primitives.",
+      "overlay": true,
+      "indicators": [
+        { "kind": "ema", "source": "close", "length": 9 },
+        { "kind": "ema", "source": "close", "length": 21 },
+        { "kind": "rsi", "source": "close", "length": 14 },
+        { "kind": "vwap", "anchor": "D" }
+      ],
+      "execution": {
+        "freq": "15m",
+        "session": "rth",
+        "fill_timing": "next_open",
+        "capital": 10000,
+        "size": { "percent": 100 },
+        "fees_pct": 0.05,
+        "slippage_pct": 0.02
+      },
+      "risk": {
+        "sl_stop": 0.02,
+        "tp_stop": 0.05,
+        "ts_stop": 0.025
+      },
+      "rules": {
+        "long_entry": {
+          "and": [
+            { "op": "time_between", "start": "09:45", "end": "15:15", "timezone": "America/New_York" },
+            { "op": ">", "left": "EMA_9", "right": "EMA_21" },
+            { "op": "consecutive", "bars": 2, "condition": { "op": ">", "left": "close", "right": "VWAP_D" } },
+            {
+              "at_least": {
+                "count": 2,
+                "of": [
+                  { "op": "breakout_high", "length": 10 },
+                  { "op": "volume_spike", "length": 20, "mult": 1.5 },
+                  { "op": "rising", "left": "RSI_14", "bars": 2 }
+                ]
+              }
+            },
+            { "op": "bullish_candle", "min_body_pct": 0.4 },
+            { "op": "between", "left": "RSI_14", "min": 45, "max": 72 }
+          ]
+        },
+        "long_exit": {
+          "or": [
+            { "op": "cross_below", "left": "EMA_9", "right": "EMA_21" },
+            { "op": "pct_diff", "left": "close", "right": "VWAP_D", "cmp": "<=", "value": -1.5 }
+          ]
+        }
+      },
+      "plots": [
+        { "series": "EMA_9", "title": "EMA 9", "color": "#00BCD4" },
+        { "series": "EMA_21", "title": "EMA 21", "color": "#FF9800" },
+        { "series": "VWAP_D", "title": "VWAP", "color": "#AB47BC" }
+      ],
+      "backtest_meta": {
+        "engine": "vectorbt",
+        "oos": true,
+        "sharpe": 1.72,
+        "max_drawdown_pct": 7.1,
+        "win_rate_pct": 58.0,
+        "trade_count": 42,
+        "date_range": { "start": "2024-01-01", "end": "2025-12-31" }
+      }
+    }
+  ]
 }

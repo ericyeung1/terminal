@@ -64,6 +64,7 @@ import { computeChartFacts, summarizeStrategy } from './ai-context.js';
 import { mountDatePicker } from './date-picker.js';
 import { HeatmapPanel, groupName as sectorName } from './heatmap.js';
 import { OptionsPanel } from './options.js';
+import { WorkspaceDock } from './workspace-dock.js';
 import { $, esc, store, formatNumber, smartDecimals, fixed } from './util.js';
 import { drawingKeyAction } from './key-actions.js';
 import { t, lang, locale, applyI18n, LANGUAGES, savedLang, setLang } from './i18n.js';
@@ -1685,18 +1686,20 @@ $('#ind-list').addEventListener('click', async (e) => {
 // Script editor
 // ---------------------------------------------------------------------------
 
+const workspaceDock = new WorkspaceDock();
+
 const editor = new ScriptEditor({ getView: () => activeView, toast });
-$('#ed-btn').addEventListener('click', () => editor.toggle());
+$('#ed-btn').addEventListener('click', () => workspaceDock.togglePanel('editor', editor));
 
 const tester = new StrategyTester({
   getView: () => activeView, toast, alpacaKey: () => openAlpacaKey(),
   browseStrategies: () => { indCat = 'Community'; setCommunityView({ kind: 'strategy' }); openIndicators(); },
-  openYamlEditor: () => editor.openYamlStrategy(),
+  openYamlEditor: () => { editor.openYamlStrategy(); workspaceDock.focus('editor'); },
   getWatchlist: () => symbolsOf(watchSymbols),
   onPickSymbol: (sym) => activeView?.setSymbol(sym),
 });
 onAppearanceChange(() => tester.applyTheme());
-$('#st-btn').addEventListener('click', () => { tester.setView(activeView); tester.toggle(); });
+$('#st-btn').addEventListener('click', () => { tester.setView(activeView); workspaceDock.togglePanel('tester', tester); });
 
 // Paper trading and bar replay.
 let journal = null;
@@ -1719,7 +1722,7 @@ journal = new TradeJournal({
 });
 $('#journal-btn')?.addEventListener('click', () => journal.open());
 $('#tr-journal-btn')?.addEventListener('click', () => journal.open());
-$('#tr-btn').addEventListener('click', () => trading.toggle());
+$('#tr-btn').addEventListener('click', () => workspaceDock.togglePanel('trading', trading));
 const fearGreed = new FearGreedIndicator({
   hostBtn: $('#fg-btn'),
   popover: $('#fg-pop'),
@@ -1748,7 +1751,7 @@ const screener = new Screener({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol.replace(/^(YAHOO|MOOMOO):(?:US\.)?/i, ''),
 });
-$('#sc-btn').addEventListener('click', () => screener.toggle());
+$('#sc-btn').addEventListener('click', () => workspaceDock.togglePanel('screener', screener));
 
 // Smart Money: read-only StratLab panels; clicking a signal targets its instrumentId on the chart.
 const normSmartMoneyAsset = (sym) => String(sym || '')
@@ -1781,25 +1784,25 @@ const smartMoney = new SmartMoneyPanel({
     activeView.setExternalMarkers('smart-money', matching);
   },
 });
-$('#sm-btn').addEventListener('click', () => smartMoney.toggle());
+$('#sm-btn').addEventListener('click', () => workspaceDock.togglePanel('smart-money', smartMoney));
 
 // Stock heatmap: tiles open on the active chart.
 const heatmap = new HeatmapPanel({ onPick: (full) => activeView?.setSymbol(full) });
-$('#hm-btn').addEventListener('click', () => heatmap.toggle());
+$('#hm-btn').addEventListener('click', () => workspaceDock.togglePanel('heatmap', heatmap));
 
 // News: tickers open on the active chart; the symbol tab follows the active chart.
 const newsPanel = new NewsPanel({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol,
 });
-$('#nw-btn').addEventListener('click', () => newsPanel.toggle());
+$('#nw-btn').addEventListener('click', () => workspaceDock.togglePanel('news', newsPanel));
 
 // Options: the option chain of the active chart's symbol; a contract opens its own chart there.
 const optionsPanel = new OptionsPanel({
   onPick: (full) => activeView?.setSymbol(full),
   getActiveSymbol: () => activeView?.state.symbol,
 });
-$('#op-btn').addEventListener('click', () => optionsPanel.toggle());
+$('#op-btn').addEventListener('click', () => workspaceDock.togglePanel('options', optionsPanel));
 scriptStore.onChange(() => { if (!indModal.hidden) renderIndicatorList(); });
 
 // ---------------------------------------------------------------------------

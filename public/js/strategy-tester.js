@@ -11,6 +11,7 @@ import { loadRangeBars, RangeCancelled, rangeTimeout } from './range-test.js';
 import { formatBytes } from './history.js';
 import { createFeed } from './datafeed.js';
 import { scriptStore } from './scripts.js';
+import { downloadStrategySchema } from './script-editor.js';
 import { detectScriptFormat, parseSpecDocument, benchmarkSymbolFor } from './strategy-spec.js';
 import { isApexSwingSpec, validateApexSwingSpec, specNeedsBenchmark } from './apexswing-rules.js';
 import { runMultiSymbolBacktest } from './apexswing-portfolio.js';
@@ -83,6 +84,7 @@ export class StrategyTester {
     $('#st-close').addEventListener('click', () => this.close());
     $('#st-add').addEventListener('click', () => this.browseStrategies?.());
     $('#st-import')?.addEventListener('click', () => this.openYamlEditor?.());
+    $('#st-schema')?.addEventListener('click', () => downloadStrategySchema(this.toast));
     this.content.addEventListener('click', (e) => this.onClick(e));
     this.content.addEventListener('submit', (e) => { e.preventDefault(); this.applyProps(); });
     this.content.addEventListener('keydown', (e) => e.stopPropagation());

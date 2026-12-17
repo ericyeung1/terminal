@@ -967,13 +967,52 @@ function makeEnv(api) {
     return out;
   };
 
+  const etTimeFmt = typeof Intl !== 'undefined'
+    ? new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour12: false, hour: '2-digit', minute: '2-digit' })
+    : null;
+  const parseHHMM = (str) => {
+    const m = /^(\d{2}):(\d{2})$/.exec(String(str || '').trim());
+    if (!m) throw new SpecError(`Invalid time "${str}" (expected "HH:MM")`);
+    const hh = Number(m[1]), mm = Number(m[2]);
+    if (hh > 23 || mm > 59) throw new SpecError(`Invalid time "${str}" (hours 00-23, minutes 00-59)`);
+    return hh * 60 + mm;
+  };
+  const barMinutesOfDay = (i, tzName) => {
+    const rawT = api._bars?.[i]?.utcTime;
+    const off = Number.isFinite(api._tzOffset) ? api._tzOffset : 0;
+    const utcSec = Number.isFinite(rawT) ? rawT : (Number(api.time?.[i]) - off);
+    if (!Number.isFinite(utcSec)) return NaN;
+    const d = new Date(utcSec * 1000);
+    if (tzName === 'UTC' || !etTimeFmt) return d.getUTCHours() * 60 + d.getUTCMinutes();
+    const parts = etTimeFmt.formatToParts(d);
+    let h = 0, min = 0;
+    for (const p of parts) {
+      if (p.type === 'hour') h = Number(p.value) % 24;
+      else if (p.type === 'minute') min = Number(p.value);
+    }
+    return h * 60 + min;
+  };
+  const compareScalar = (a, b, cmp) => {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+    if (cmp === '>') return a > b;
+    if (cmp === '>=') return a >= b;
+    if (cmp === '<') return a < b;
+    if (cmp === '<=') return a <= b;
+    if (cmp === '==') return a === b;
+    if (cmp === '!=') return a !== b;
+    return false;
+  };
+
   function resolveValue(val) {
     if (val && typeof val === 'object' && !Array.isArray(val) && !isSeries(val)) {
       if (typeof val.value === 'number') return val.value;
       if (typeof val.ref === 'string') {
-        const base = resolveValue(val.ref);
+        let base = resolveValue(val.ref);
         const off = val.offset != null ? Math.max(0, Math.round(Number(val.offset) || 0)) : 0;
-        return off > 0 ? shiftSeries(base, off) : base;
+        if (off > 0) base = shiftSeries(base, off);
+        if (val.mult != null && val.mult !== 1) base = combine(base, Number(val.mult), (a, b) => a * b);
+        if (val.add != null && val.add !== 0) base = combine(base, Number(val.add), (a, b) => a + b);
+        return base;
       }
     }
     if (typeof val === 'string') {
@@ -1023,6 +1062,22 @@ function makeEnv(api) {
         const out = isSeries(inner) ? Array.from(inner, (x) => !x) : !inner;
         return applyNodeOffset(out);
       }
+      if (cond.at_least !== undefined) {
+        const cfg = cond.at_least;
+        const count = Math.max(1, Math.round(Number(cfg?.count) || 1));
+        const list = Array.isArray(cfg?.of) ? cfg.of : [];
+        const evaluated = list.map(evalCondition);
+        const out = new Array(n).fill(false);
+        for (let i = 0; i < n; i++) {
+          let hits = 0;
+          for (let j = 0; j < evaluated.length; j++) {
+            const v = isSeries(evaluated[j]) ? evaluated[j][i] : evaluated[j];
+            if (v) hits++;
+          }
+          out[i] = hits >= count;
+        }
+        return applyNodeOffset(out);
+      }
       for (const crossOp of ['crossover', 'crossunder', 'cross', 'cross_above', 'cross_below']) {
         if (Array.isArray(cond[crossOp]) && cond[crossOp].length === 2) {
           const a = resolveValue(cond[crossOp][0]);
@@ -1046,15 +1101,169 @@ function makeEnv(api) {
           return applyNodeOffset(out);
         }
       }
+
+      const rawOp = String(cond.op || '').toLowerCase();
+
+      // Common vectorized condition primitives
+      if (rawOp === 'rising' || rawOp === 'falling') {
+        const src = resolveValue(cond.left ?? cond.series ?? 'close');
+        const barsCount = Math.max(1, Math.round(resolveNum(cond.bars, 1)));
+        const out = rawOp === 'rising' ? builtinFns.rising(src, barsCount) : builtinFns.falling(src, barsCount);
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'consecutive') {
+        const inner = evalCondition(cond.condition);
+        const barsCount = Math.max(1, Math.round(resolveNum(cond.bars, 2)));
+        const out = new Array(n).fill(false);
+        let streak = 0;
+        for (let i = 0; i < n; i++) {
+          const ok = Boolean(isSeries(inner) ? inner[i] : inner);
+          streak = ok ? streak + 1 : 0;
+          out[i] = streak >= barsCount;
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'within_bars') {
+        const inner = evalCondition(cond.condition);
+        const barsCount = Math.max(1, Math.round(resolveNum(cond.bars, 5)));
+        const out = new Array(n).fill(false);
+        let lastTrue = -1;
+        for (let i = 0; i < n; i++) {
+          const ok = Boolean(isSeries(inner) ? inner[i] : inner);
+          if (ok) lastTrue = i;
+          out[i] = lastTrue >= 0 && (i - lastTrue) < barsCount;
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'breakout_high' || rawOp === 'breakout_low') {
+        const len = Math.max(1, Math.round(resolveNum(cond.length, 20)));
+        const src = toArr(resolveValue(cond.source ?? 'close'));
+        const refBand = rawOp === 'breakout_high'
+          ? shiftSeries(api.ta.highest(api.high, len), 1)
+          : shiftSeries(api.ta.lowest(api.low, len), 1);
+        const out = new Array(n).fill(false);
+        for (let i = 0; i < n; i++) {
+          const s = src[i], b = refBand[i];
+          if (!Number.isFinite(s) || !Number.isFinite(b)) continue;
+          out[i] = rawOp === 'breakout_high' ? s > b : s < b;
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'volume_spike') {
+        const len = Math.max(1, Math.round(resolveNum(cond.length, 20)));
+        const mult = resolveNum(cond.mult, 1.5);
+        const avg = api.ta.sma(api.volume, len);
+        const out = new Array(n).fill(false);
+        for (let i = 0; i < n; i++) {
+          const v = api.volume[i], a = avg[i];
+          out[i] = Number.isFinite(v) && Number.isFinite(a) && a > 0 && v > a * mult;
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'volatility_contraction') {
+        const shortLen = Math.max(1, Math.round(resolveNum(cond.short_length, 5)));
+        const longLen = Math.max(2, Math.round(resolveNum(cond.long_length, 20)));
+        const maxRatio = resolveNum(cond.max_ratio, 0.75);
+        const sAtr = api.ta.atr(shortLen);
+        const lAtr = api.ta.atr(longLen);
+        const out = new Array(n).fill(false);
+        for (let i = 0; i < n; i++) {
+          const s = sAtr[i], l = lAtr[i];
+          out[i] = Number.isFinite(s) && Number.isFinite(l) && l > 0 && (s / l) <= maxRatio;
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'pct_change') {
+        const src = toArr(resolveValue(cond.left ?? 'close'));
+        const barsCount = Math.max(1, Math.round(resolveNum(cond.bars, 1)));
+        const cmp = String(cond.cmp || '>=');
+        const threshold = resolveNum(cond.right ?? cond.value);
+        const out = new Array(n).fill(false);
+        for (let i = barsCount; i < n; i++) {
+          const cur = src[i], prev = src[i - barsCount];
+          if (!Number.isFinite(cur) || !Number.isFinite(prev) || prev === 0) continue;
+          const pct = ((cur - prev) / prev) * 100;
+          out[i] = compareScalar(pct, threshold, cmp);
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'pct_diff') {
+        const l = toArr(resolveValue(cond.left));
+        const r = toArr(resolveValue(cond.right));
+        const cmp = String(cond.cmp || '<=');
+        const threshold = resolveNum(cond.value);
+        const useAbs = Boolean(cond.abs);
+        const out = new Array(n).fill(false);
+        for (let i = 0; i < n; i++) {
+          const lv = l[i], rv = r[i];
+          if (!Number.isFinite(lv) || !Number.isFinite(rv) || rv === 0) continue;
+          const rawPct = ((lv - rv) / rv) * 100;
+          const metric = useAbs ? Math.abs(rawPct) : rawPct;
+          out[i] = compareScalar(metric, threshold, cmp);
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'bullish_candle' || rawOp === 'bearish_candle') {
+        const minBody = resolveNum(cond.min_body_pct, 0);
+        const out = new Array(n).fill(false);
+        for (let i = 0; i < n; i++) {
+          const o = api.open[i], h = api.high[i], l = api.low[i], c = api.close[i];
+          if (!Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) continue;
+          const dirOk = rawOp === 'bullish_candle' ? c > o : c < o;
+          if (!dirOk) continue;
+          if (minBody > 0) {
+            const range = h - l;
+            out[i] = range > 0 && (Math.abs(c - o) / range) >= minBody;
+          } else {
+            out[i] = true;
+          }
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'gap_up' || rawOp === 'gap_down') {
+        const minPct = resolveNum(cond.min_pct, 0);
+        const out = new Array(n).fill(false);
+        for (let i = 1; i < n; i++) {
+          const o = api.open[i], pc = api.close[i - 1];
+          if (!Number.isFinite(o) || !Number.isFinite(pc) || pc <= 0) continue;
+          out[i] = rawOp === 'gap_up'
+            ? o > pc * (1 + minPct / 100)
+            : o < pc * (1 - minPct / 100);
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'inside_bar' || rawOp === 'outside_bar') {
+        const out = new Array(n).fill(false);
+        for (let i = 1; i < n; i++) {
+          const h = api.high[i], l = api.low[i], ph = api.high[i - 1], pl = api.low[i - 1];
+          if (!Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(ph) || !Number.isFinite(pl)) continue;
+          out[i] = rawOp === 'inside_bar'
+            ? (h <= ph && l >= pl)
+            : (h >= ph && l <= pl && (h > ph || l < pl));
+        }
+        return applyNodeOffset(out);
+      }
+      if (rawOp === 'time_between') {
+        const startMin = parseHHMM(cond.start);
+        const endMin = parseHHMM(cond.end);
+        const tz = cond.timezone || 'America/New_York';
+        const out = new Array(n).fill(false);
+        for (let i = 0; i < n; i++) {
+          const m = barMinutesOfDay(i, tz);
+          if (!Number.isFinite(m)) continue;
+          out[i] = startMin <= endMin ? (m >= startMin && m <= endMin) : (m >= startMin || m <= endMin);
+        }
+        return applyNodeOffset(out);
+      }
+
       const opMap = {
         '>': '>', gt: '>', above: '>', '>=': '>=', gte: '>=', atleast: '>=',
         '<': '<', lt: '<', below: '<', '<=': '<=', lte: '<=', atmost: '<=',
         '==': '==', eq: '==', '!=': '!=', neq: '!=',
         crossover: 'crossover', crossunder: 'crossunder', cross: 'cross',
         cross_above: 'cross_above', cross_below: 'cross_below',
-        between: 'between',
+        between: 'between', not_between: 'not_between',
       };
-      const rawOp = String(cond.op || '').toLowerCase();
       const op = opMap[rawOp];
       if (!op) throw new SpecError(`Unsupported condition object: ${JSON.stringify(cond)}`);
 
@@ -1063,12 +1272,12 @@ function makeEnv(api) {
       let left = resolveValue(cond.left ?? cond.a);
       if (leftOff > 0) left = shiftSeries(left, leftOff);
 
-      if (op === 'between') {
+      if (op === 'between' || op === 'not_between') {
         const bounds = Array.isArray(cond.right) && cond.right.length === 2
           ? cond.right
           : [cond.min, cond.max];
         if (bounds[0] === undefined || bounds[1] === undefined) {
-          throw new SpecError('Condition "between" requires either "right": [min, max] or "min" and "max"');
+          throw new SpecError(`Condition "${op}" requires either "right": [min, max] or "min" and "max"`);
         }
         let lo = resolveValue(bounds[0]);
         let hi = resolveValue(bounds[1]);
@@ -1076,9 +1285,14 @@ function makeEnv(api) {
           lo = shiftSeries(lo, rightOff);
           hi = shiftSeries(hi, rightOff);
         }
-        const ge = combine(left, lo, (a, b) => a >= b);
-        const le = combine(left, hi, (a, b) => a <= b);
-        return applyNodeOffset(combine(ge, le, (a, b) => Boolean(a) && Boolean(b)));
+        if (op === 'between') {
+          const ge = combine(left, lo, (a, b) => a >= b);
+          const le = combine(left, hi, (a, b) => a <= b);
+          return applyNodeOffset(combine(ge, le, (a, b) => Boolean(a) && Boolean(b)));
+        }
+        const lt = combine(left, lo, (a, b) => a < b);
+        const gt = combine(left, hi, (a, b) => a > b);
+        return applyNodeOffset(combine(lt, gt, (a, b) => Boolean(a) || Boolean(b)));
       }
 
       let right = resolveValue(cond.right ?? cond.b);
@@ -1288,13 +1502,27 @@ const V2_TOP_KEYS = new Set([
   'freq', 'session', 'fill_timing', 'fees_pct', 'slippage_pct', 'sl_stop', 'tp_stop', 'ts_stop',
   'rules', 'entries', 'closes', 'plots', 'hlines', 'fills', 'markers', 'backtest_meta',
 ]);
-const V2_INDICATOR_KINDS = new Set(['ema', 'sma', 'rsi', 'macd', 'bbands', 'atr', 'vwap']);
+const V2_INDICATOR_KINDS = new Set([
+  'ema', 'sma', 'rsi', 'macd', 'bbands', 'atr', 'vwap',
+  'adx', 'stoch', 'supertrend', 'donchian', 'obv', 'cci', 'mfi', 'roc',
+]);
 const V2_SOURCES = new Set(['open', 'high', 'low', 'close', 'volume']);
 const V2_FREQS = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w']);
 const V2_SESSIONS = new Set(['rth', 'extended', '24x7']);
 const V2_FILL_TIMINGS = new Set(['next_open', 'same_close']);
 const V2_VWAP_ANCHORS = new Set(['D', 'session', 'utc_day', 'et_day', 'rth']);
-const V2_RULE_OPS = new Set(['>', '<', '>=', '<=', '==', 'cross_above', 'cross_below', 'between']);
+const V2_COMPARE_OPS = new Set(['>', '<', '>=', '<=', '==', '!=', 'cross_above', 'cross_below', 'between', 'not_between']);
+const V2_PRIMITIVE_OPS = new Set([
+  'rising', 'falling', 'consecutive', 'within_bars',
+  'breakout_high', 'breakout_low',
+  'volume_spike', 'volatility_contraction',
+  'pct_change', 'pct_diff',
+  'bullish_candle', 'bearish_candle', 'gap_up', 'gap_down', 'inside_bar', 'outside_bar',
+  'time_between',
+]);
+const V2_CMP_SUBOPS = new Set(['>', '>=', '<', '<=']);
+const V2_TIMEZONES = new Set(['America/New_York', 'UTC']);
+const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const fmtPandasFloat = (v) => (Number.isInteger(v) ? `${v}.0` : String(v));
@@ -1307,18 +1535,44 @@ function validateV2Offset(val, path) {
   return val;
 }
 
+function validateV2PosInt(val, path, min = 1) {
+  if (val === undefined) return;
+  if (typeof val === 'string' && /^\$?[A-Za-z_][A-Za-z0-9_]*$/.test(val)) return;
+  if (!Number.isInteger(val) || val < min) {
+    throw new SpecError(`${path}: must be an integer >= ${min}, got ${JSON.stringify(val)}`);
+  }
+}
+
+function validateV2NumOrRef(val, path, { min = -Infinity, max = Infinity, exclusiveMin = false } = {}) {
+  if (val === undefined) return;
+  if (typeof val === 'string' && /^\$?[A-Za-z_][A-Za-z0-9_]*$/.test(val)) return;
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new SpecError(`${path}: must be a finite number or $input ref, got ${JSON.stringify(val)}`);
+  }
+  if ((exclusiveMin ? val <= min : val < min) || val > max) {
+    throw new SpecError(`${path}: out of range (${exclusiveMin ? '>' : '>='} ${min}, <= ${max}), got ${val}`);
+  }
+}
+
 function validateV2Operand(op, path) {
   if (typeof op === 'number' && Number.isFinite(op)) return;
   if (typeof op === 'string' && op.trim().length > 0) return;
   if (isPlainObj(op)) {
     const keys = Object.keys(op);
     if (typeof op.value === 'number' && Number.isFinite(op.value) && keys.length === 1) return;
-    if (typeof op.ref === 'string' && op.ref.trim().length > 0 && keys.every((k) => k === 'ref' || k === 'offset')) {
+    if (typeof op.ref === 'string' && op.ref.trim().length > 0
+      && keys.every((k) => k === 'ref' || k === 'offset' || k === 'mult' || k === 'add')) {
       validateV2Offset(op.offset, `${path}.offset`);
+      if (op.mult !== undefined && (typeof op.mult !== 'number' || !Number.isFinite(op.mult))) {
+        throw new SpecError(`${path}.mult: must be a finite number`);
+      }
+      if (op.add !== undefined && (typeof op.add !== 'number' || !Number.isFinite(op.add))) {
+        throw new SpecError(`${path}.add: must be a finite number`);
+      }
       return;
     }
   }
-  throw new SpecError(`${path}: invalid operand ${JSON.stringify(op)} (expected number, string ref, or { ref, offset })`);
+  throw new SpecError(`${path}: invalid operand ${JSON.stringify(op)} (expected number, string ref, or { ref, offset?, mult?, add? })`);
 }
 
 function validateV2RuleNode(node, path, depth = 0) {
@@ -1347,24 +1601,144 @@ function validateV2RuleNode(node, path, depth = 0) {
     validateV2RuleNode(node.not, `${path}.not`, depth + 1);
     return;
   }
-  if (typeof node.op !== 'string' || !V2_RULE_OPS.has(node.op)) {
-    throw new SpecError(`${path}: unsupported operator ${JSON.stringify(node.op)} (expected one of ${[...V2_RULE_OPS].join(', ')})`);
+  if (node.at_least !== undefined) {
+    const cfg = node.at_least;
+    if (!isPlainObj(cfg) || !Array.isArray(cfg.of) || cfg.of.length === 0) {
+      throw new SpecError(`${path}.at_least: requires { count: int >= 1, of: [RuleNode, ...] }`);
+    }
+    if (!Number.isInteger(cfg.count) || cfg.count < 1 || cfg.count > cfg.of.length) {
+      throw new SpecError(`${path}.at_least.count: must be an integer between 1 and ${cfg.of.length}`);
+    }
+    cfg.of.forEach((child, idx) => validateV2RuleNode(child, `${path}.at_least.of[${idx}]`, depth + 1));
+    return;
+  }
+
+  const op = node.op;
+  if (typeof op !== 'string') {
+    throw new SpecError(`${path}: missing string "op" (or logical combinator and/or/not/at_least)`);
+  }
+
+  // Condition primitives
+  if (V2_PRIMITIVE_OPS.has(op)) {
+    const allowed = {
+      rising: ['op', 'left', 'bars', 'offset'],
+      falling: ['op', 'left', 'bars', 'offset'],
+      consecutive: ['op', 'condition', 'bars', 'offset'],
+      within_bars: ['op', 'condition', 'bars', 'offset'],
+      breakout_high: ['op', 'length', 'source', 'offset'],
+      breakout_low: ['op', 'length', 'source', 'offset'],
+      volume_spike: ['op', 'length', 'mult', 'offset'],
+      volatility_contraction: ['op', 'short_length', 'long_length', 'max_ratio', 'offset'],
+      pct_change: ['op', 'left', 'bars', 'cmp', 'right', 'offset'],
+      pct_diff: ['op', 'left', 'right', 'cmp', 'value', 'abs', 'offset'],
+      bullish_candle: ['op', 'min_body_pct', 'offset'],
+      bearish_candle: ['op', 'min_body_pct', 'offset'],
+      gap_up: ['op', 'min_pct', 'offset'],
+      gap_down: ['op', 'min_pct', 'offset'],
+      inside_bar: ['op', 'offset'],
+      outside_bar: ['op', 'offset'],
+      time_between: ['op', 'start', 'end', 'timezone', 'offset'],
+    }[op];
+    for (const k of Object.keys(node)) {
+      if (!allowed.includes(k)) throw new SpecError(`${path}: unexpected property "${k}" for op "${op}"`);
+    }
+
+    switch (op) {
+      case 'rising':
+      case 'falling':
+        if (node.left === undefined) throw new SpecError(`${path}: "${op}" requires "left" operand`);
+        validateV2Operand(node.left, `${path}.left`);
+        validateV2PosInt(node.bars, `${path}.bars`, 1);
+        return;
+      case 'consecutive':
+      case 'within_bars':
+        if (node.condition === undefined) throw new SpecError(`${path}: "${op}" requires "condition" RuleNode`);
+        validateV2RuleNode(node.condition, `${path}.condition`, depth + 1);
+        validateV2PosInt(node.bars, `${path}.bars`, 1);
+        return;
+      case 'breakout_high':
+      case 'breakout_low':
+        validateV2PosInt(node.length, `${path}.length`, 1);
+        if (node.source !== undefined && !V2_SOURCES.has(node.source)) {
+          throw new SpecError(`${path}.source: must be one of ${[...V2_SOURCES].join(', ')}`);
+        }
+        return;
+      case 'volume_spike':
+        validateV2PosInt(node.length, `${path}.length`, 1);
+        validateV2NumOrRef(node.mult, `${path}.mult`, { min: 0, exclusiveMin: true });
+        return;
+      case 'volatility_contraction':
+        validateV2PosInt(node.short_length, `${path}.short_length`, 1);
+        validateV2PosInt(node.long_length, `${path}.long_length`, 2);
+        validateV2NumOrRef(node.max_ratio, `${path}.max_ratio`, { min: 0, exclusiveMin: true });
+        return;
+      case 'pct_change':
+        if (node.left !== undefined) validateV2Operand(node.left, `${path}.left`);
+        validateV2PosInt(node.bars, `${path}.bars`, 1);
+        if (node.cmp !== undefined && !V2_CMP_SUBOPS.has(node.cmp)) {
+          throw new SpecError(`${path}.cmp: must be one of >, >=, <, <=`);
+        }
+        if (node.right === undefined) throw new SpecError(`${path}: "pct_change" requires numeric "right" percentage`);
+        validateV2NumOrRef(node.right, `${path}.right`);
+        return;
+      case 'pct_diff':
+        if (node.left === undefined || node.right === undefined) {
+          throw new SpecError(`${path}: "pct_diff" requires both "left" and "right" operands`);
+        }
+        validateV2Operand(node.left, `${path}.left`);
+        validateV2Operand(node.right, `${path}.right`);
+        if (node.cmp !== undefined && !V2_CMP_SUBOPS.has(node.cmp)) {
+          throw new SpecError(`${path}.cmp: must be one of >, >=, <, <=`);
+        }
+        if (node.value === undefined) throw new SpecError(`${path}: "pct_diff" requires numeric "value" percentage`);
+        validateV2NumOrRef(node.value, `${path}.value`);
+        if (node.abs !== undefined && typeof node.abs !== 'boolean') {
+          throw new SpecError(`${path}.abs: must be a boolean`);
+        }
+        return;
+      case 'bullish_candle':
+      case 'bearish_candle':
+        validateV2NumOrRef(node.min_body_pct, `${path}.min_body_pct`, { min: 0, max: 1 });
+        return;
+      case 'gap_up':
+      case 'gap_down':
+        validateV2NumOrRef(node.min_pct, `${path}.min_pct`, { min: 0 });
+        return;
+      case 'inside_bar':
+      case 'outside_bar':
+        return;
+      case 'time_between':
+        if (typeof node.start !== 'string' || !HHMM_RE.test(node.start)) {
+          throw new SpecError(`${path}.start: must be "HH:MM" (00:00-23:59)`);
+        }
+        if (typeof node.end !== 'string' || !HHMM_RE.test(node.end)) {
+          throw new SpecError(`${path}.end: must be "HH:MM" (00:00-23:59)`);
+        }
+        if (node.timezone !== undefined && !V2_TIMEZONES.has(node.timezone)) {
+          throw new SpecError(`${path}.timezone: must be "America/New_York" or "UTC"`);
+        }
+        return;
+    }
+  }
+
+  if (!V2_COMPARE_OPS.has(op)) {
+    throw new SpecError(`${path}: unsupported operator ${JSON.stringify(op)} (expected one of ${[...V2_COMPARE_OPS, ...V2_PRIMITIVE_OPS].join(', ')})`);
   }
   if (node.left === undefined) throw new SpecError(`${path}: missing "left" operand`);
   validateV2Operand(node.left, `${path}.left`);
   validateV2Offset(node.left_offset, `${path}.left_offset`);
   validateV2Offset(node.right_offset, `${path}.right_offset`);
 
-  if (node.op === 'between') {
+  if (op === 'between' || op === 'not_between') {
     if (Array.isArray(node.right)) {
-      if (node.right.length !== 2) throw new SpecError(`${path}.right: "between" requires [min, max]`);
+      if (node.right.length !== 2) throw new SpecError(`${path}.right: "${op}" requires [min, max]`);
       validateV2Operand(node.right[0], `${path}.right[0]`);
       validateV2Operand(node.right[1], `${path}.right[1]`);
     } else if (node.min !== undefined && node.max !== undefined) {
       validateV2Operand(node.min, `${path}.min`);
       validateV2Operand(node.max, `${path}.max`);
     } else {
-      throw new SpecError(`${path}: "between" requires "right": [min, max] or both "min" and "max"`);
+      throw new SpecError(`${path}: "${op}" requires "right": [min, max] or both "min" and "max"`);
     }
   } else {
     if (node.right === undefined) throw new SpecError(`${path}: missing "right" operand`);
@@ -1622,6 +1996,96 @@ function registerV2Indicator(ind, api, env, session) {
         }
       }
       return res;
+    }
+    case 'adx': {
+      const length = env.resolveNum(ind.length, 14);
+      const res = api.ta.dmi(length, length);
+      env.scope.set(`ADX_${length}`, res.adx);
+      env.scope.set(`DMP_${length}`, res.plus);
+      env.scope.set(`DMN_${length}`, res.minus);
+      if (ind.alias) {
+        const mapped = { adx: res.adx, dmp: res.plus, dmn: res.minus, plus: res.plus, minus: res.minus };
+        if (ind.output && Object.hasOwn(mapped, ind.output)) env.scope.set(ind.alias, mapped[ind.output]);
+        else env.scope.set(ind.alias, mapped);
+      }
+      return res;
+    }
+    case 'stoch': {
+      const kLen = env.resolveNum(ind.k ?? ind.length, 14);
+      const dLen = env.resolveNum(ind.d, 3);
+      const smoothK = env.resolveNum(ind.smooth_k, 3);
+      const rawK = api.ta.stoch(api.close, api.high, api.low, kLen);
+      const k = smoothK > 1 ? api.ta.sma(rawK, smoothK) : rawK;
+      const d = api.ta.sma(k, dLen);
+      env.scope.set(`STOCHk_${kLen}_${dLen}_${smoothK}`, k);
+      env.scope.set(`STOCHd_${kLen}_${dLen}_${smoothK}`, d);
+      if (ind.alias) {
+        const mapped = { k, d };
+        if (ind.output && Object.hasOwn(mapped, ind.output)) env.scope.set(ind.alias, mapped[ind.output]);
+        else env.scope.set(ind.alias, mapped);
+      }
+      return { k, d };
+    }
+    case 'supertrend': {
+      const length = env.resolveNum(ind.length, 10);
+      const mult = env.resolveNum(ind.multiplier ?? ind.std, 3.0);
+      const res = api.ta.supertrend(mult, length);
+      const mFmt = fmtPandasFloat(mult);
+      env.scope.set(`SUPERT_${length}_${mFmt}`, res.value);
+      env.scope.set(`SUPERTd_${length}_${mFmt}`, res.direction);
+      if (Number.isInteger(mult)) {
+        env.scope.set(`SUPERT_${length}_${mult}`, res.value);
+        env.scope.set(`SUPERTd_${length}_${mult}`, res.direction);
+      }
+      if (ind.alias) {
+        const mapped = { value: res.value, direction: res.direction };
+        if (ind.output && Object.hasOwn(mapped, ind.output)) env.scope.set(ind.alias, mapped[ind.output]);
+        else env.scope.set(ind.alias, mapped);
+      }
+      return res;
+    }
+    case 'donchian': {
+      const lowerLen = env.resolveNum(ind.lower_length ?? ind.length, 20);
+      const upperLen = env.resolveNum(ind.upper_length ?? ind.length, 20);
+      const lower = api.ta.lowest(api.low, lowerLen);
+      const upper = api.ta.highest(api.high, upperLen);
+      const mid = upper.map((u, i) => (Number.isFinite(u) && Number.isFinite(lower[i]) ? (u + lower[i]) / 2 : NaN));
+      env.scope.set(`DCL_${lowerLen}_${upperLen}`, lower);
+      env.scope.set(`DCM_${lowerLen}_${upperLen}`, mid);
+      env.scope.set(`DCU_${lowerLen}_${upperLen}`, upper);
+      if (ind.alias) {
+        const mapped = { lower, mid, upper };
+        if (ind.output && Object.hasOwn(mapped, ind.output)) env.scope.set(ind.alias, mapped[ind.output]);
+        else env.scope.set(ind.alias, mapped);
+      }
+      return { lower, mid, upper };
+    }
+    case 'obv': {
+      const series = api.ta.obv();
+      env.scope.set('OBV', series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'cci': {
+      const length = env.resolveNum(ind.length, 14);
+      const series = api.ta.cci(src, length);
+      env.scope.set(`CCI_${length}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'mfi': {
+      const length = env.resolveNum(ind.length, 14);
+      const series = api.ta.mfi(length);
+      env.scope.set(`MFI_${length}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
+    }
+    case 'roc': {
+      const length = env.resolveNum(ind.length, 10);
+      const series = api.ta.roc(src, length);
+      env.scope.set(`ROC_${length}`, series);
+      if (ind.alias) env.scope.set(ind.alias, series);
+      return series;
     }
     default:
       throw new SpecError(`Unsupported Schema V2 indicator kind "${kind}"`);

@@ -49,15 +49,18 @@ const approx = (a, b, tol = 1e-9) => {
 // 1. Shared JSON Schema Contract (strategy.schema.json)
 // ---------------------------------------------------------------------------
 
-test('strategy.schema.json is valid JSON Schema Draft-07 with all required Schema V2 definitions', () => {
+test('strategy.schema.json is valid JSON Schema Draft-07, synced to public/, with all Schema V2 definitions & valid example', () => {
   const raw = fs.readFileSync(SCHEMA_PATH, 'utf8');
+  const publicRaw = fs.readFileSync(path.resolve(__dirname, '../public/strategy.schema.json'), 'utf8');
+  assert.equal(raw, publicRaw, 'public/strategy.schema.json must stay byte-for-byte identical to root strategy.schema.json');
+
   const schema = JSON.parse(raw);
 
   assert.equal(schema.$schema, 'http://json-schema.org/draft-07/schema#');
   assert.equal(schema.properties.schema_version.const, '2.0');
   assert.deepEqual(
     schema.definitions.IndicatorDef.properties.kind.enum,
-    ['ema', 'sma', 'rsi', 'macd', 'bbands', 'atr', 'vwap'],
+    ['ema', 'sma', 'rsi', 'macd', 'bbands', 'atr', 'vwap', 'adx', 'stoch', 'supertrend', 'donchian', 'obv', 'cci', 'mfi', 'roc'],
   );
   assert.deepEqual(
     schema.definitions.SourceKey.enum,
@@ -65,8 +68,15 @@ test('strategy.schema.json is valid JSON Schema Draft-07 with all required Schem
   );
   assert.deepEqual(
     schema.definitions.CompareLeaf.properties.op.enum,
-    ['>', '<', '>=', '<=', '==', 'cross_above', 'cross_below', 'between'],
+    ['>', '<', '>=', '<=', '==', '!=', 'cross_above', 'cross_below', 'between', 'not_between'],
   );
+  for (const defName of [
+    'RisingFallingLeaf', 'TemporalConditionLeaf', 'BreakoutLeaf', 'VolumeSpikeLeaf',
+    'VolatilityContractionLeaf', 'PctChangeLeaf', 'PctDiffLeaf', 'CandlePatternLeaf',
+    'GapLeaf', 'BarRangeLeaf', 'TimeWindowLeaf',
+  ]) {
+    assert.ok(schema.definitions[defName], `missing definition ${defName}`);
+  }
   assert.deepEqual(
     schema.definitions.FillTiming.enum,
     ['next_open', 'same_close'],
@@ -84,6 +94,9 @@ test('strategy.schema.json is valid JSON Schema Draft-07 with all required Schem
   for (const field of ['sharpe', 'max_drawdown_pct', 'win_rate_pct', 'trade_count', 'date_range']) {
     assert.ok(schema.definitions.BacktestMeta.properties[field], `missing backtest_meta.${field}`);
   }
+  assert.ok(Array.isArray(schema.examples) && schema.examples.length >= 1, 'schema should include at least one valid example');
+  const validatedExample = validateStrategyV2Spec(schema.examples[0]);
+  assert.equal(validatedExample.schema_version, '2.0');
 });
 
 // ---------------------------------------------------------------------------
@@ -453,4 +466,172 @@ test('V1 strategies continue executing cleanly and migrateV1ToV2 produces a vali
   assert.equal(resV1.result.strategy.trades.length, resV2.result.strategy.trades.length);
   assert.ok(resV1.result.strategy.trades.length > 0);
   approx(resV1.result.strategy.summary.finalEquity, resV2.result.strategy.summary.finalEquity, 1e-6);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Common Condition Primitives, Quorum (at_least), Scaled Operands & New Indicators
+// ---------------------------------------------------------------------------
+
+test('Schema V2 condition primitives evaluate deterministically with zero lookahead', () => {
+  const t = (iso) => Math.floor(Date.parse(iso) / 1000);
+  // 8 deterministic 15m bars on 2025-01-15 EST (UTC-5)
+  const bars = [
+    // 0: 09:30 ET — base bar
+    { time: t('2025-01-15T14:30:00Z'), open: 100, high: 102, low: 99,  close: 100, volume: 100 },
+    // 1: 09:45 ET — inside bar (h<=102, l>=99)
+    { time: t('2025-01-15T14:45:00Z'), open: 100, high: 101, low: 99.5, close: 101, volume: 100 },
+    // 2: 10:00 ET — bullish candle, rising close (2 bars), pct_change(2 bars)=+3%
+    { time: t('2025-01-15T15:00:00Z'), open: 101, high: 103.2, low: 100.8, close: 103, volume: 100 },
+    // 3: 10:15 ET — gap_up (> +1.5%), breakout_high(3) (>103.2), volume_spike(3, 2.0), outside_bar
+    { time: t('2025-01-15T15:15:00Z'), open: 105, high: 110, low: 100, close: 109, volume: 500 },
+    // 4: 10:30 ET — enters at next_open=109; closes slightly lower (bearish)
+    { time: t('2025-01-15T15:30:00Z'), open: 109, high: 110, low: 107, close: 108, volume: 100 },
+    // 5: 10:45 ET — gap_down (< -2%), breakout_low(3) (<100), bearish_candle -> exit signal!
+    { time: t('2025-01-15T15:45:00Z'), open: 105, high: 105.5, low: 98,  close: 99,  volume: 300 },
+    // 6: 11:00 ET — exits at next_open=99
+    { time: t('2025-01-15T16:00:00Z'), open: 99,  high: 100, low: 98,  close: 99,  volume: 100 },
+    // 7: 11:15 ET
+    { time: t('2025-01-15T16:15:00Z'), open: 99,  high: 100, low: 98,  close: 99,  volume: 100 },
+  ];
+
+  const spec = {
+    schema_version: '2.0',
+    name: 'Condition Primitives Suite',
+    indicators: [
+      { kind: 'sma', source: 'close', length: 3 },
+      { kind: 'donchian', lower_length: 3, upper_length: 3 },
+      { kind: 'obv' },
+      { kind: 'roc', length: 2 },
+    ],
+    execution: { freq: '15m', session: 'rth', fill_timing: 'next_open', fees_pct: 0, slippage_pct: 0 },
+    rules: {
+      long_entry: {
+        and: [
+          { op: 'time_between', start: '09:45', end: '11:00', timezone: 'America/New_York' },
+          { op: 'breakout_high', length: 3 },
+          { op: 'volume_spike', length: 3, mult: 1.5 },
+          { op: 'gap_up', min_pct: 1.5 },
+          { op: 'outside_bar' },
+          { op: 'bullish_candle', min_body_pct: 0.3 },
+          { op: 'rising', left: 'close', bars: 3 },
+          { op: 'consecutive', bars: 2, condition: { op: '>', left: 'close', right: 'open' } },
+          { op: 'within_bars', bars: 3, condition: { op: 'inside_bar' } },
+          { op: 'pct_change', left: 'close', bars: 2, cmp: '>=', right: 7.0 },
+          { op: 'pct_diff', left: 'close', right: 'SMA_3', cmp: '>=', value: 3.0 },
+          { op: '>', left: 'close', right: { ref: 'SMA_3', mult: 1.02, add: 0.5 } },
+          { op: '!=', left: 'close', right: 0 },
+          { op: 'not_between', left: 'close', min: 90, max: 105 },
+          {
+            at_least: {
+              count: 2,
+              of: [
+                { op: '>', left: 'OBV', right: 0 },
+                { op: '>', left: 'ROC_2', right: 5 },
+                { op: '<', left: 'close', right: 0 },
+              ],
+            },
+          },
+        ],
+      },
+      long_exit: {
+        and: [
+          { op: 'breakout_low', length: 3 },
+          { op: 'gap_down', min_pct: 2.0 },
+          { op: 'bearish_candle', min_body_pct: 0.5 },
+          { op: 'falling', left: 'close', bars: 2 },
+        ],
+      },
+    },
+    plots: [
+      { series: 'DCU_3_3', color: '#00BCD4' },
+    ],
+  };
+
+  validateStrategyV2Spec(spec);
+  const res = runWorkerBars(JSON.stringify(spec), bars, { ctx: { tfSec: 900, tzOffset: 0 } });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.result.strategy.trades.length, 1);
+  assert.equal(res.result.strategy.trades[0].entryIndex, 4); // signal on bar 3 -> next_open on bar 4 (109)
+  assert.equal(res.result.strategy.trades[0].entryPrice, 109);
+  assert.equal(res.result.strategy.trades[0].exitIndex, 6);  // exit signal on bar 5 -> next_open on bar 6 (99)
+  assert.equal(res.result.strategy.trades[0].exitPrice, 99);
+});
+
+test('Schema V2 expanded pandas-ta indicators (adx, stoch, supertrend, cci, mfi) and volatility_contraction execute cleanly', () => {
+  const bars = Array.from({ length: 60 }, (_, i) => {
+    const wave = i < 30 ? Math.sin(i / 2) * 5 : Math.sin(i / 2) * 0.3;
+    const drop = i >= 50 ? (i - 49) * 3 : 0;
+    const c = 100 + i * 0.5 + wave - drop;
+    const spread = i < 30 ? 3.5 : 0.4;
+    return {
+      time: 1704067200 + i * 86400,
+      open: c - spread * 0.2,
+      high: c + spread,
+      low: c - spread,
+      close: c,
+      volume: 1000 + (i % 5) * 200,
+    };
+  });
+
+  const spec = {
+    schema_version: '2.0',
+    name: 'Expanded Indicators & Squeeze Test',
+    indicators: [
+      { kind: 'adx', length: 14 },
+      { kind: 'stoch', k: 14, d: 3, smooth_k: 3 },
+      { kind: 'supertrend', length: 10, multiplier: 3.0 },
+      { kind: 'cci', length: 14 },
+      { kind: 'mfi', length: 14 },
+    ],
+    execution: { freq: '1d', session: '24x7', fill_timing: 'next_open' },
+    rules: {
+      long_entry: {
+        and: [
+          { op: 'volatility_contraction', short_length: 5, long_length: 20, max_ratio: 0.7 },
+          { op: '>=', left: 'ADX_14', right: 0 },
+          { op: '>=', left: 'STOCHk_14_3_3', right: 0 },
+          { op: '>=', left: 'STOCHd_14_3_3', right: 0 },
+          { op: '==', left: 'SUPERTd_10_3.0', right: 1 },
+          { op: '>=', left: 'MFI_14', right: 0 },
+        ],
+      },
+      long_exit: { op: '<', left: 'CCI_14', right: -50 },
+    },
+    plots: [
+      { series: 'SUPERT_10_3.0', color: '#4CAF50' },
+    ],
+  };
+
+  validateStrategyV2Spec(spec);
+  const res = runWorkerBars(JSON.stringify(spec), bars, { ctx: { tfSec: 86400 } });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.result.plots.length, 1);
+  assert.ok(res.result.strategy.trades.length >= 1, 'volatility_contraction should trigger once ATR tightens');
+});
+
+test('validateStrategyV2Spec rejects malformed condition primitives clearly', () => {
+  assert.throws(
+    () => validateStrategyV2Spec({
+      schema_version: '2.0',
+      name: 'Bad Time',
+      rules: { long_entry: { op: 'time_between', start: '25:00', end: '16:00' } },
+    }),
+    (e) => e instanceof SpecError && /HH:MM/i.test(e.message),
+  );
+  assert.throws(
+    () => validateStrategyV2Spec({
+      schema_version: '2.0',
+      name: 'Bad Primitive Key',
+      rules: { long_entry: { op: 'volume_spike', length: 20, unknownKey: true } },
+    }),
+    (e) => e instanceof SpecError && /unexpected property/i.test(e.message),
+  );
+  assert.throws(
+    () => validateStrategyV2Spec({
+      schema_version: '2.0',
+      name: 'Bad Quorum',
+      rules: { long_entry: { at_least: { count: 3, of: [{ op: 'inside_bar' }] } } },
+    }),
+    (e) => e instanceof SpecError && /at_least\.count/i.test(e.message),
+  );
 });

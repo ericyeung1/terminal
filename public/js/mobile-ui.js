@@ -526,8 +526,9 @@
       cEl.className = 'mob-q-chg' + (dir ? ' ' + dir : '');
     }
 
-    renderFavStrip(true);
+    if (innerWidth <= 640) renderFavStrip(true);
     setInterval(function () {
+      if (innerWidth > 640 || document.hidden) return;
       syncQuote();
       renderFavStrip(false);
       ensureLegendExpanded();
@@ -535,9 +536,17 @@
   }
   if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
 
-  /* mob-follow-symbol: after a search pick, leave the Watchlist overlay and show the chart */
+  /* mob-follow-symbol + mob-recent-search: observe #symbol-ticker changes instead of polling every 300ms/600ms */
   (function () {
-    var last = '';
+    var KEY = 'wl.recent', MAX = 8;
+    function load() { try { var a = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+    function save(a) { try { localStorage.setItem(KEY, JSON.stringify(a.slice(0, MAX))); } catch (e) {} }
+    function push(sym) {
+      if (!sym || sym === '\u2014') return;
+      var a = load().filter(function (x) { return x.toUpperCase() !== sym.toUpperCase(); });
+      a.unshift(sym);
+      save(a);
+    }
     function toChart() {
       if (innerWidth > 640 || !document.body.classList.contains('wl-open')) return;
       var btns = [].slice.call(document.querySelectorAll('.mob-nav button'));
@@ -549,53 +558,47 @@
         window.dispatchEvent(new Event('resize'));
       }, 60);
     }
-    setInterval(function () {
-      var t = document.getElementById('symbol-ticker');
-      var v = t ? t.textContent.trim() : '';
-      if (v && last && v !== last) toChart();
-      if (v) last = v;
-    }, 300);
-  })();
-
-  /* mob-search-to-chart: the Search tab leaves the Watchlist view first, so a picked symbol is visible */
-  document.addEventListener('click', function (e) {
-    var b = e.target.closest && e.target.closest('.mob-nav button[data-mob="search"]');
-    if (!b) return;
-    document.body.classList.remove('wl-open');
-    var w = document.getElementById('wl-btn');
-    if (w) w.classList.remove('on');
-    if (window.__wlMobNavSync) window.__wlMobNavSync();
-    window.dispatchEvent(new Event('resize'));
-  }, true);
-
-  /* mob-no-contextmenu: no right-click / long-press menu on the chart for touch screens */
-  document.addEventListener('contextmenu', function (e) {
-    var touch = (window.matchMedia && matchMedia('(pointer: coarse)').matches) || innerWidth <= 640;
-    if (!touch) return;
-    var t = e.target;
-    if (t && t.closest && t.closest('#charts, .charts')) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  }, true);
-
-  /* mob-recent-search: keep recent symbols list updated on symbol switches & focus input on mobile */
-  (function () {
-    var KEY = 'wl.recent', MAX = 8;
-    function load() { try { var a = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
-    function save(a) { try { localStorage.setItem(KEY, JSON.stringify(a.slice(0, MAX))); } catch (e) {} }
-    function push(sym) {
-      if (!sym || sym === '\u2014') return;
-      var a = load().filter(function (x) { return x.toUpperCase() !== sym.toUpperCase(); });
-      a.unshift(sym);
-      save(a);
-    }
     var last = '';
-    setInterval(function () {
+    function onTickerChange() {
       var t = document.getElementById('symbol-ticker');
       var v = t ? t.textContent.trim() : '';
-      if (v && v !== last) { last = v; push(v); }
-    }, 600);
+      if (!v || v === last) return;
+      if (last) toChart();
+      last = v;
+      push(v);
+    }
+    function attachTickerObserver() {
+      var t = document.getElementById('symbol-ticker');
+      if (!t) return;
+      onTickerChange();
+      if (window.MutationObserver) {
+        new MutationObserver(onTickerChange).observe(t, { childList: true, characterData: true, subtree: true });
+      }
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attachTickerObserver);
+    else attachTickerObserver();
+
+    /* mob-search-to-chart: the Search tab leaves the Watchlist view first, so a picked symbol is visible */
+    document.addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('.mob-nav button[data-mob="search"]');
+      if (!b) return;
+      document.body.classList.remove('wl-open');
+      var w = document.getElementById('wl-btn');
+      if (w) w.classList.remove('on');
+      if (window.__wlMobNavSync) window.__wlMobNavSync();
+      window.dispatchEvent(new Event('resize'));
+    }, true);
+
+    /* mob-no-contextmenu: no right-click / long-press menu on the chart for touch screens */
+    document.addEventListener('contextmenu', function (e) {
+      var touch = (window.matchMedia && matchMedia('(pointer: coarse)').matches) || innerWidth <= 640;
+      if (!touch) return;
+      var t = e.target;
+      if (t && t.closest && t.closest('#charts, .charts')) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
 
     var modal = document.getElementById('search-modal');
     var input = document.getElementById('search-input');
